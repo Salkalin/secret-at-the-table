@@ -4,6 +4,7 @@ import * as A from './auth.js';
 import * as E from './engine.js';
 import { setSession, getSession } from './socket.js';
 import { SCENARIOS } from './scenarios.js';
+import { validateScenario } from './scenario-validation.js';
 import { accountRoutes } from './account.js';
 import { paymentRoutes } from './payments/routes.js';
 import { getAllScenariosMerged, getScenarioMerged } from './scenarios-merge.js';
@@ -347,7 +348,8 @@ app.post('/api/admin/scenarios/:id', async (req, reply) => {
   const base = SCENARIOS.find(s => s.id === id);
   if (!base) return reply.code(404).send({ error: 'not_found' });
   const data = (req.body as any)?.data;
-  if (!data || typeof data !== 'object') return reply.code(400).send({ error: 'bad_data' });
+  const error = validateScenario(data, base.id, base);
+  if (error) return reply.code(400).send({ error });
 
   await prisma.scenarioEdit.upsert({
     where: { id },

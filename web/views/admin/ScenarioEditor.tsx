@@ -1,6 +1,7 @@
 // web/views/admin/ScenarioEditor.tsx
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { Card, Btn, PrimaryBtn } from '../../ui';
+import { minStoryChapters, storyClueRounds, validateScenario } from '../../../server/scenario-validation';
 import { collectionFields, EndingCharacters, ScenarioField, type Character, type ScenarioFieldDefinition } from './scenarioFields';
 import './ScenarioEditor.css';
 
@@ -216,6 +217,8 @@ function CollectionEditor({
   const labelFn = COLLECTION_LABELS[name];
   // The current server applies suspect edits by ID against the original roster.
   const addLabel = name === 'chapters' ? 'Добавить главу' : name === 'clues' ? 'Добавить улику' : null;
+  const chapterLimit = name === 'chapters' && items.length >= storyClueRounds.length;
+  const minimumChapters = name === 'chapters' && items.length <= minStoryChapters;
 
   function updateItems(next: any[]) {
     onChange(name === 'chapters' ? next.map((chapter, i) => ({ ...chapter, round: i + 1 })) : next);
@@ -274,8 +277,11 @@ function CollectionEditor({
         <div className="text-xs text-muted">
           {items.length} шт.
         </div>
-        {addLabel && <Btn onClick={add}>{addLabel}</Btn>}
+        {addLabel && !chapterLimit && <Btn onClick={add}>{addLabel}</Btn>}
       </div>
+      {name === 'chapters' && (
+        <p className="text-sm text-muted">Первые три главы обязательны. Четвёртую можно добавить для финального раунда.</p>
+      )}
 
       {items.length === 0 && (
         <div className="text-xs text-muted border border-dashed border-line rounded-lg p-4 text-center">
@@ -317,9 +323,10 @@ function CollectionEditor({
                   </button>
                   <button
                     onClick={() => remove(i)}
-                    className="text-xs text-red-400 hover:text-red-300 px-2"
+                    disabled={minimumChapters}
+                    className="text-xs text-red-400 hover:text-red-300 px-2 disabled:opacity-30"
                     aria-label={`Удалить: ${labelFn(item, i)}`}
-                    title="Удалить"
+                    title={minimumChapters ? 'В деле должно остаться три главы' : 'Удалить'}
                   >
                     ×
                   </button>
@@ -374,14 +381,9 @@ function CodeTab({
   function apply() {
     try {
       const parsed = JSON.parse(draft);
-      if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
-        setError('Сценарий должен быть объектом JSON');
-        return;
-      }
-      if (COLLECTION_SECTIONS.some(({ id }) =>
-        !Array.isArray(parsed[id]) || parsed[id].some((item: unknown) => !item || typeof item !== 'object' || Array.isArray(item))
-      )) {
-        setError('Главы, подозреваемые и улики должны быть списками объектов.');
+      const problem = validateScenario(parsed, scenario.id);
+      if (problem) {
+        setError(problem);
         return;
       }
       setScenario(parsed);
@@ -410,8 +412,8 @@ function CodeTab({
         )}
       </div>
       {error && (
-        <div className="text-red-400 text-sm font-mono border border-red-500/30 bg-red-500/10 rounded p-2">
-          Ошибка парсинга: {error}
+        <div role="alert" className="text-red-400 text-sm border border-red-500/30 bg-red-500/10 rounded p-2">
+          JSON не применён. {error}
         </div>
       )}
       <textarea

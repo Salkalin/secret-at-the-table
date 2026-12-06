@@ -3,6 +3,7 @@ import { useEffect, useMemo, useState } from 'react';
 import { api } from '../../api';
 import { Card, Btn, PrimaryBtn } from '../../ui';
 import { ScenarioEditor } from './ScenarioEditor';
+import { validateScenario } from '../../../server/scenario-validation';
 
 type ScenarioListItem = {
   id: string;
@@ -24,6 +25,7 @@ export function ScenariosTab() {
   const [opening, setOpening] = useState(false);
   const [loadError, setLoadError] = useState('');
   const [msg, setMsg] = useState('');
+  const [saveError, setSaveError] = useState('');
   const [pendingSelect, setPendingSelect] = useState<string | null>(null);
 
   const dirty = useMemo(() => {
@@ -56,6 +58,7 @@ export function ScenariosTab() {
   async function openScenario(id: string) {
     setOpening(true);
     setMsg('');
+    setSaveError('');
     setLoadError('');
     try {
       const r = await api<{ scenario: any; hasEdit: boolean }>(`/api/admin/scenarios/${id}`);
@@ -81,8 +84,11 @@ export function ScenariosTab() {
 
   async function save() {
     if (!selectedId || !scenario || saving || opening) return;
-    setSaving(true);
     setMsg('');
+    const error = validateScenario(scenario, selectedId);
+    setSaveError(error ?? '');
+    if (error) return;
+    setSaving(true);
     try {
       await api(`/api/admin/scenarios/${selectedId}`, {
         method: 'POST',
@@ -92,8 +98,8 @@ export function ScenariosTab() {
       setMsg('Сохранено');
       setHasEdit(true);
       loadList();
-    } catch (e: any) {
-      setMsg('Ошибка: ' + e.message);
+    } catch (error) {
+      setSaveError(error instanceof Error && error.message !== 'error' ? error.message : 'Не удалось сохранить сценарий.');
     } finally {
       setSaving(false);
     }
@@ -103,6 +109,7 @@ export function ScenariosTab() {
     if (!selectedId || saving || opening) return;
     if (!confirm('Вернуть исходную версию дела? Сохранённые и несохранённые правки этого сценария будут удалены.')) return;
     setSaving(true);
+    setSaveError('');
     try {
       await api(`/api/admin/scenarios/${selectedId}`, { method: 'DELETE' });
       const r = await api<{ scenario: any; hasEdit: boolean }>(
@@ -214,6 +221,9 @@ export function ScenariosTab() {
             </div>
 
             <div role="status" className={msg ? 'text-sm text-amber-400 mb-3' : undefined}>{msg}</div>
+            {saveError && <p role="alert" className="mb-3 rounded-lg border border-red-500/40 bg-red-500/10 px-4 py-3 text-red-200">
+              Сценарий не сохранён. {saveError}
+            </p>}
 
             <fieldset disabled={opening || saving} className="min-w-0">
               <ScenarioEditor

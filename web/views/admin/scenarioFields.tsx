@@ -1,5 +1,6 @@
 import { useId, useRef } from 'react';
 import { Btn } from '../../ui';
+import { storyClueRounds } from '../../../server/scenario-validation';
 
 type FieldKind = 'text' | 'paragraph' | 'round' | 'icon';
 export type ScenarioFieldDefinition = { key: string; label: string; kind: FieldKind; optional?: boolean; hint?: string };
@@ -50,8 +51,6 @@ const icons = [
 ];
 
 const scenarioInput = 'w-full min-w-0 bg-panel border border-line rounded-lg px-3 py-2.5 text-text text-base outline-none focus:border-accent';
-// Built-in stories use four rounds. Custom games have their own settings.
-const clueRounds = [1, 2, 3, 4];
 
 function IconPicker({ label, value, onChange }: {
   label: string;
@@ -129,8 +128,8 @@ export function ScenarioField({ field, value, onChange }: {
         <select id={inputId} className={`${scenarioInput} max-w-48`} value={round}
           onChange={event => onChange(Number(event.target.value))}>
           <option value="" disabled>Выберите раунд</option>
-          {round !== '' && !clueRounds.includes(round) && <option value={round}>Раунд {round} (текущее значение)</option>}
-          {clueRounds.map(number => <option key={number} value={number}>Раунд {number}</option>)}
+          {round !== '' && !storyClueRounds.includes(round) && <option value={round}>Раунд {round} (текущее значение)</option>}
+          {storyClueRounds.map(number => <option key={number} value={number}>Раунд {number}</option>)}
         </select>
       )}
       {field.kind === 'icon' && (
