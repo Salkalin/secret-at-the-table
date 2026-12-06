@@ -20,6 +20,9 @@ export function ScenariosTab() {
   const [originalSnapshot, setOriginalSnapshot] = useState<string | null>(null);
   const [hasEdit, setHasEdit] = useState(false);
   const [saving, setSaving] = useState(false);
+  const [resetVersion, setResetVersion] = useState(0);
+  const [opening, setOpening] = useState(false);
+  const [loadError, setLoadError] = useState('');
   const [msg, setMsg] = useState('');
   const [pendingSelect, setPendingSelect] = useState<string | null>(null);
 
@@ -39,27 +42,36 @@ export function ScenariosTab() {
   }, [dirty]);
 
   async function loadList() {
-    const l = await api<ScenarioListItem[]>('/api/admin/scenarios');
-    setList(l);
+    try {
+      setList(await api<ScenarioListItem[]>('/api/admin/scenarios'));
+      setLoadError('');
+    } catch {
+      setLoadError('Не удалось загрузить список сценариев.');
+    }
   }
   useEffect(() => {
     loadList();
   }, []);
 
   async function openScenario(id: string) {
-    setSelectedId(id);
+    setOpening(true);
     setMsg('');
-    const r = await api<{ scenario: any; hasEdit: boolean }>(
-      `/api/admin/scenarios/${id}`
-    );
-    const copy = JSON.parse(JSON.stringify(r.scenario));
-    setScenario(copy);
-    setOriginalSnapshot(JSON.stringify(copy));
-    setHasEdit(r.hasEdit);
+    setLoadError('');
+    try {
+      const r = await api<{ scenario: any; hasEdit: boolean }>(`/api/admin/scenarios/${id}`);
+      setSelectedId(id);
+      setScenario(r.scenario);
+      setOriginalSnapshot(JSON.stringify(r.scenario));
+      setHasEdit(r.hasEdit);
+    } catch {
+      setLoadError('Не удалось открыть сценарий. Попробуйте ещё раз.');
+    } finally {
+      setOpening(false);
+    }
   }
 
   function requestOpen(id: string) {
-    if (id === selectedId) return;
+    if (id === selectedId || opening || saving) return;
     if (dirty) {
       setPendingSelect(id);
       return;
@@ -68,7 +80,7 @@ export function ScenariosTab() {
   }
 
   async function save() {
-    if (!selectedId || !scenario) return;
+    if (!selectedId || !scenario || saving || opening) return;
     setSaving(true);
     setMsg('');
     try {
@@ -88,8 +100,8 @@ export function ScenariosTab() {
   }
 
   async function reset() {
-    if (!selectedId) return;
-    if (!confirm('Сбросить все правки к базовой версии?')) return;
+    if (!selectedId || saving || opening) return;
+    if (!confirm('Вернуть исходную версию дела? Сохранённые и несохранённые правки этого сценария будут удалены.')) return;
     setSaving(true);
     try {
       await api(`/api/admin/scenarios/${selectedId}`, { method: 'DELETE' });
@@ -100,8 +112,11 @@ export function ScenariosTab() {
       setScenario(copy);
       setOriginalSnapshot(JSON.stringify(copy));
       setHasEdit(false);
+      setResetVersion(version => version + 1);
       setMsg('Сброшено');
       loadList();
+    } catch {
+      setMsg('Не удалось вернуть исходную версию. Откройте сценарий снова, чтобы проверить его состояние.');
     } finally {
       setSaving(false);
     }
@@ -139,9 +154,11 @@ export function ScenariosTab() {
     <div className="grid grid-cols-1 lg:grid-cols-[280px_1fr] gap-5">
       {/* Список */}
       <div className="space-y-2">
+        {loadError && <p role="alert" className="text-sm text-accent">{loadError}</p>}
         {list.map(s => (
           <button
             key={s.id}
+            disabled={opening || saving}
             onClick={() => requestOpen(s.id)}
             className={
               'w-full text-left p-4 rounded-xl border transition ' +
@@ -170,7 +187,7 @@ export function ScenariosTab() {
           <Card>
             <div className="text-muted text-center py-16">
               <i className="fa-solid fa-arrow-left text-2xl mb-3 block" />
-              Выберите сценарий слева
+              {opening ? 'Открываем сценарий…' : 'Выберите сценарий'}
             </div>
           </Card>
         )}
@@ -180,32 +197,33 @@ export function ScenariosTab() {
             <div className="flex items-center gap-3 flex-wrap mb-4">
               <h2 className="text-2xl m-0">{scenario.title}</h2>
               {hasEdit && (
-                <span className="text-xs text-amber-400">правки в БД</span>
+                <span className="text-xs text-muted">Есть сохранённые правки</span>
               )}
               {dirty && (
-                <span className="text-xs text-sky-400">● не сохранено</span>
+                <span className="text-xs text-sky-400">Не сохранено</span>
               )}
               <div className="ml-auto flex gap-2 flex-wrap">
-                <Btn onClick={copyJson} className="!bg-sky-500/20 !text-sky-300">
-                  📋 Копировать JSON
+                <Btn onClick={reset} disabled={saving || opening || (!dirty && !hasEdit)}
+                  className="!border-red-500/40 !bg-red-500/15 !text-red-300 disabled:opacity-40">
+                  Сбросить правки
                 </Btn>
-                <Btn onClick={reset} className="!bg-red-500/20 !text-red-400">
-                  Сбросить
-                </Btn>
-                <PrimaryBtn onClick={save} disabled={saving || !dirty}>
+                <PrimaryBtn onClick={save} disabled={saving || opening || !dirty}>
                   {saving ? 'Сохранение…' : 'Сохранить'}
                 </PrimaryBtn>
               </div>
             </div>
 
-            {msg && <div className="text-sm text-amber-400 mb-3">{msg}</div>}
+            <div role="status" className={msg ? 'text-sm text-amber-400 mb-3' : undefined}>{msg}</div>
 
-            <ScenarioEditor
-              scenario={scenario}
-              setScenario={setScenario}
-              onDownloadTs={downloadTs}
-              onReset={reset}
-            />
+            <fieldset disabled={opening || saving} className="min-w-0">
+              <ScenarioEditor
+                key={`${selectedId}:${resetVersion}`}
+                scenario={scenario}
+                setScenario={setScenario}
+                onDownloadTs={downloadTs}
+                onCopyJson={copyJson}
+              />
+            </fieldset>
           </>
         )}
       </div>
