@@ -60,6 +60,8 @@ export type GameState = {
   scenarioId: string;
   isDemo?: boolean;
   scenarioData?: Scenario;
+  /** Одноразовый ключ ведущего. Никогда не попадает в publicState. */
+  hostKey?: string;
   phase: Phase;
   round: number;
   totalRounds: number;
@@ -574,22 +576,69 @@ export function prevPhase(s: GameState): GameState {
 }
 
 export function resetSession(s: GameState): GameState {
-  return createInitialState(s.code, s.scenarioId, s.isDemo, {
+  const ns = createInitialState(s.code, s.scenarioId, s.isDemo, {
     isCustom: s.isCustom,
     totalRounds: s.totalRounds,
     roundDurationSec: s.roundDurationSec
   });
+  // Ключ ведущего должен пережить сброс, иначе экран потеряет управление.
+  ns.hostKey = s.hostKey;
+  // Для обычных сюжетов сохраняем клон сценария с админскими правками.
+  if (!s.isCustom) ns.scenarioData = s.scenarioData;
+  return ns;
 }
 
 // ============================================================
 // PUBLIC STATE
 // ============================================================
 
-export function publicState(s: GameState, opts: { revealSolution: boolean }) {
+/**
+ * Публичное состояние сессии.
+ *
+ * ВАЖНО: это единственное место, где состояние уходит клиентам.
+ * - `play`/`watch`/`screen` без ключа ведущего не должны получать
+ *   убийцу, секреты персонажей, будущие улики и текст разгадки.
+ * - `isHost` включает данные, нужные экрану ведущего (killerId,
+ *   порядок выбывания). Их получает только комната host:<code>.
+ * - `revealSolution` включается только после конца игры.
+ */
+export function publicState(
+  s: GameState,
+  opts: { revealSolution: boolean; isHost?: boolean }
+) {
   const sc = scenarioOf(s);
   const chapterIndex =
     s.round >= 1 && s.round <= sc.chapters.length ? s.round - 1 : -1;
   const chapter = chapterIndex >= 0 ? sc.chapters[chapterIndex] : null;
+  const killerId = sc.killerId ?? sc.suspects.find(x => x.isGuilty)?.id;
+
+  // Метаданные улик: только индексы/раунды/время, без текста.
+  const cluesByRound = new Map<number, number[]>();
+  sc.clues.forEach((c, i) => {
+    const arr = cluesByRound.get(c.round) || [];
+    arr.push(i);
+    cluesByRound.set(c.round, arr);
+  });
+  const clueSlots: Array<{ index: number; round: number; timeSec: number }> = [];
+  for (const [round, indices] of cluesByRound) {
+    const times = s.isCustom
+      ? clueTimesForRound(indices.length, s.roundDurationSec)
+      : CLUE_TIMES_SEC;
+    indices.forEach((index, pos) => {
+      clueSlots.push({ index, round, timeSec: times[pos] ?? 0 });
+    });
+  }
+
+  // Секреты персонажей и признак убийцы не должны покидать сервер
+  // до фазы end. Оставляем только то, что игроки и так видят.
+  const publicSuspects = sc.suspects.map(
+    ({ secret, isGuilty, verdict, verdictAudioUrl, ...rest }) => ({
+      ...rest,
+      // Тексты вердикта нужны экрану ведущего; до конца игры
+      // остальным клиентам они не отправляются.
+      ...(opts.isHost || opts.revealSolution ? { verdict, verdictAudioUrl } : {})
+    })
+  );
 
   const base: any = {
     code: s.code,
@@ -607,10 +656,12 @@ export function publicState(s: GameState, opts: { revealSolution: boolean }) {
     votingDurationSec: 60,
     clueTimesSec: s.isCustom
       ? clueTimesForRound(
-      (sc.clues || []).filter(c => c.round === s.round).length,
-      s.roundDurationSec
-      )
+          (sc.clues || []).filter(c => c.round === s.round).length,
+          s.roundDurationSec
+        )
       : CLUE_TIMES_SEC,
+    clueSlots,
+    totalClues: sc.clues.length,
     eliminatedSuspects: s.eliminatedSuspects,
     eliminatedTeamIds: s.eliminatedTeamIds || [],
     lastResult: s.lastResult,
@@ -622,10 +673,6 @@ export function publicState(s: GameState, opts: { revealSolution: boolean }) {
     customSubmittedTeamIds: s.customCards?.map(c => c.teamId) ?? [],
     hostClaimed: s.isCustom ? !!s.hostClaimed : undefined,
 
-      // ===== НОВОЕ: раскрываем killerId в фазе reveal =====
-    myKillerId:
-    opts.revealSolution || s.phase === 'reveal' ? sc.killerId : undefined,
-
     scenario: {
       id: sc.id,
       title: sc.title,
@@ -636,18 +683,26 @@ export function publicState(s: GameState, opts: { revealSolution: boolean }) {
       bg: sc.bg,
       rulesAudioUrl: sc.rulesAudioUrl,
       solutionAudioUrl: sc.solutionAudioUrl,
-      eliminationOrder: sc.eliminationOrder,
-      suspects: sc.suspects.map(({ secret, ...rest }) => rest),
-      clues: sc.clues
+      suspects: publicSuspects
     },
     chapter,
+    // Только уже открытые улики. Полный список не отправляем.
     clues: s.revealedClues.map(i => sc.clues[i]),
     revealedClueIndices: s.revealedClues
   };
+
+  // Данные только для экрана/устройства ведущего.
+  if (opts.isHost) {
+    base.killerId = killerId;
+    base.eliminationOrder = sc.eliminationOrder;
+  }
+
+  // Разгадка раскрывается только после окончания игры.
   if (opts.revealSolution) {
     base.solution = sc.solution;
     base.fullSuspects = sc.suspects;
-    base.killerId = sc.killerId;
+    base.killerId = killerId;
+    base.eliminationOrder = sc.eliminationOrder;
   }
   return base;
 }

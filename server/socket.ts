@@ -1,4 +1,5 @@
 import { Server } from 'socket.io';
+import { timingSafeEqual } from 'node:crypto';
 import { prisma } from './db.js';
 import * as E from './engine.js';
 import { log } from './routes.js';
@@ -6,6 +7,45 @@ import { log } from './routes.js';
 const sessions = new Map<string, E.GameState>();
 const clueTimers = new Map<string, NodeJS.Timeout>();
 const votingTimers = new Map<string, NodeJS.Timeout>();
+
+// ============================================================
+// HOST ACCESS
+// ============================================================
+
+/** Сравнение ключа ведущего без утечки длины/префикса по времени. */
+function hasHostKey(s: E.GameState, key: unknown): boolean {
+  if (!s.hostKey || typeof key !== 'string' || key.length === 0) return false;
+  const a = Buffer.from(s.hostKey);
+  const b = Buffer.from(key);
+  if (a.length !== b.length) return false;
+  try {
+    return timingSafeEqual(a, b);
+  } catch {
+    return false;
+  }
+}
+
+/** Сокет получает host-права только после screen:join/host:claim с ключом. */
+function hasHostAccess(socket: any, code: string): boolean {
+  const set = socket.data?.hostCodes;
+  return set instanceof Set && set.has(code);
+}
+
+function grantHostAccess(socket: any, code: string) {
+  if (!(socket.data.hostCodes instanceof Set)) socket.data.hostCodes = new Set();
+  socket.data.hostCodes.add(code);
+}
+
+/** Роль конкретной команды (для reveal в кастомном режиме). */
+function playerRole(s: E.GameState, teamId: string | null | undefined) {
+  const sc = E.scenarioOf(s);
+  const killerId = sc.killerId ?? sc.suspects.find(x => x.isGuilty)?.id;
+  const team = teamId ? s.teams.find(t => t.id === teamId) : null;
+  return {
+    suspectId: team?.suspectId ?? null,
+    isKiller: !!(killerId && team?.suspectId && team.suspectId === killerId)
+  };
+}
 
 // ============================================================
 // TIMERS
@@ -27,14 +67,27 @@ function stopVotingTimer(code: string) {
   }
 }
 
+async function emitRoles(io: Server, code: string, ns: E.GameState) {
+  if (!ns.isCustom || ns.phase !== 'reveal') return;
+  const sockets = await io.in(`play:${code}`).fetchSockets();
+  for (const so of sockets) {
+    const teamId = (so.data as any)?.teamId as string | undefined;
+    so.emit('role', playerRole(ns, teamId));
+  }
+}
+
 function broadcastState(io: Server, code: string, ns: E.GameState) {
-  const isReveal = ns.phase === 'reveal';
-  const screenPub = E.publicState(ns, { revealSolution: ns.phase === 'end' });
-  // В фазе reveal игроку отдаём killerId (myKillerId), чтобы он увидел свою роль
-  const playPub = E.publicState(ns, { revealSolution: isReveal });
+  const revealSolution = ns.phase === 'end';
+  const screenPub = E.publicState(ns, { revealSolution });
+  const playPub = E.publicState(ns, { revealSolution: false });
+  const hostPub = E.publicState(ns, { revealSolution, isHost: true });
   io.to(`screen:${code}`).emit('state', screenPub);
+  io.to(`host:${code}`).emit('state', hostPub);
   io.to(`play:${code}`).emit('state', playPub);
   io.to(`watch:${code}`).emit('state', playPub);
+  if (ns.isCustom && ns.phase === 'reveal') {
+    void emitRoles(io, code, ns).catch(e => console.error('[roles] emit failed', e));
+  }
 }
 
 async function persistState(code: string, ns: E.GameState) {
@@ -152,7 +205,10 @@ export function attachSocket(io: Server) {
     // SCREEN
     // ============================================================
 
-    socket.on('screen:join', async ({ code }: { code: string }, cb?: any) => {
+    socket.on('screen:join', async (
+      { code, hostKey }: { code: string; hostKey?: string },
+      cb?: any
+    ) => {
       let s = sessions.get(code);
       if (!s) {
         const dbS0 = await prisma.gameSession.findUnique({ where: { code } });
@@ -162,10 +218,18 @@ export function attachSocket(io: Server) {
         }
       }
       if (!s) return cb?.({ error: 'not_found' });
-      socket.join(`screen:${code}`);
+
+      const isHost = hasHostKey(s, hostKey);
+      if (isHost) {
+        grantHostAccess(socket, code);
+        socket.join(`host:${code}`);
+        socket.leave(`screen:${code}`);
+      } else {
+        socket.join(`screen:${code}`);
+      }
 
       let claimed = false;
-      if (s.isCustom && !s.hostClaimed) {
+      if (isHost && s.isCustom && !s.hostClaimed) {
         s.hostClaimed = true;
         claimed = true;
         await persistState(code, s);
@@ -179,6 +243,7 @@ export function attachSocket(io: Server) {
           actor: socket.id,
           payload: {
             socketId: socket.id,
+            isHost,
             hostClaimedNow: claimed,
             userAgent: (socket.handshake.headers['user-agent'] || '').slice(0, 120),
             ip: socket.handshake.address
@@ -186,10 +251,19 @@ export function attachSocket(io: Server) {
         });
       }
 
-      cb?.({ state: E.publicState(s, { revealSolution: s.phase === 'end' }) });
+      cb?.({
+        isHost,
+        state: E.publicState(s, {
+          revealSolution: s.phase === 'end',
+          isHost
+        })
+      });
     });
 
-    socket.on('host:claim', async ({ code }: { code: string }, cb?: any) => {
+    socket.on('host:claim', async (
+      { code, hostKey }: { code: string; hostKey?: string },
+      cb?: any
+    ) => {
       let s = sessions.get(code);
       if (!s) {
         const dbS0 = await prisma.gameSession.findUnique({ where: { code } });
@@ -199,12 +273,16 @@ export function attachSocket(io: Server) {
         }
       }
       if (!s) return cb?.({ error: 'not_found' });
+      if (!hasHostKey(s, hostKey)) return cb?.({ error: 'forbidden' });
       if (!s.isCustom) return cb?.({ error: 'not_custom' });
 
       if (s.hostClaimed) {
         return cb?.({ error: 'already_claimed' });
       }
 
+      grantHostAccess(socket, code);
+      socket.join(`host:${code}`);
+      socket.leave(`screen:${code}`);
       s.hostClaimed = true;
       await persistState(code, s);
       broadcastState(io, code, s);
@@ -217,7 +295,10 @@ export function attachSocket(io: Server) {
         });
       }
 
-      cb?.({ ok: true, state: E.publicState(s, { revealSolution: false }) });
+      cb?.({
+        ok: true,
+        state: E.publicState(s, { revealSolution: false, isHost: true })
+      });
     });
 
     socket.on('session:watch', async ({ code }: { code: string }, cb?: any) => {
@@ -246,7 +327,8 @@ export function attachSocket(io: Server) {
       reconnectTeamId?: string;
       targetTeamId?: string;
     }, cb?: any) => {
-      const { code, nickname, wantCaptain, reconnectTeamId } = payload;
+      const { code, wantCaptain, reconnectTeamId } = payload;
+      const nickname = String(payload.nickname || '').trim().slice(0, 32);
       let s = sessions.get(code);
       if (!s) {
         const dbS0 = await prisma.gameSession.findUnique({ where: { code } });
@@ -256,7 +338,7 @@ export function attachSocket(io: Server) {
         }
       }
       if (!s) return cb?.({ error: 'not_found' });
-      if (!nickname || !nickname.trim()) return cb?.({ error: 'no_name' });
+      if (!nickname) return cb?.({ error: 'no_name' });
 
       let teamId: string | null = null;
       let isCaptain = false;
@@ -267,7 +349,7 @@ export function attachSocket(io: Server) {
           teamId = existing.id;
           isCaptain = existing.captainName === nickname;
           if (isCaptain) existing.captainId = socket.id;
-          socket.data = { code, teamId, isCaptain, nickname };
+          socket.data = { ...(socket.data as any), code, teamId, isCaptain, nickname };
           socket.join(`play:${code}`);
 
           const dbS = await prisma.gameSession.findUnique({ where: { code } });
@@ -282,10 +364,10 @@ export function attachSocket(io: Server) {
             });
           }
 
-          const pub = E.publicState(s, { revealSolution: false });
-          io.to(`screen:${code}`).emit('state', pub);
-          io.to(`play:${code}`).emit('state', pub);
-          return cb?.({ state: pub, teamId, isCaptain });
+          broadcastState(io, code, s);
+          const role = playerRole(s, teamId);
+          if (s.phase === 'reveal') socket.emit('role', role);
+          return cb?.({ state: E.publicState(s, { revealSolution: false }), teamId, isCaptain, ...role });
         }
       }
 
@@ -330,6 +412,7 @@ export function attachSocket(io: Server) {
           return cb?.({ error: 'game_started' });
         }
       } else if (wantCaptain) {
+        if (s.teams.length >= 8) return cb?.({ error: 'too_many_teams' });
         // Защита от дубликата названия стола
         const wantedName = nickname.trim();
         const normalized = wantedName.toLowerCase();
@@ -399,7 +482,7 @@ export function attachSocket(io: Server) {
         isCaptain = false;
       }
 
-      socket.data = { code, teamId, isCaptain, nickname };
+      socket.data = { ...(socket.data as any), code, teamId, isCaptain, nickname };
       socket.join(`play:${code}`);
 
       const dbS = await prisma.gameSession.findUnique({ where: { code } });
@@ -415,9 +498,10 @@ export function attachSocket(io: Server) {
       }
 
       const pub = E.publicState(s, { revealSolution: false });
-      io.to(`screen:${code}`).emit('state', pub);
-      io.to(`play:${code}`).emit('state', pub);
-      cb?.({ state: pub, teamId, isCaptain });
+      broadcastState(io, code, s);
+      const role = playerRole(s, teamId);
+      if (s.phase === 'reveal') socket.emit('role', role);
+      cb?.({ state: pub, teamId, isCaptain, ...role });
     });
 
     // ============================================================
@@ -427,6 +511,13 @@ export function attachSocket(io: Server) {
     socket.on('host:advance', async ({ code }: { code: string }, cb?: any) => {
       const s = sessions.get(code);
       if (!s) return cb?.({ error: 'not_found' });
+      if (!hasHostAccess(socket, code)) return cb?.({ error: 'forbidden' });
+      if (
+        s.phase === 'build' &&
+        (!s.customSetup || (s.customCards?.length ?? 0) < 2)
+      ) {
+        return cb?.({ error: 'not_ready' });
+      }
 
       // Для custom: из lobby переходим в build, а не в intro
       const fromPhase = s.phase;
@@ -459,12 +550,15 @@ export function attachSocket(io: Server) {
 
       await persistState(code, ns);
       broadcastState(io, code, ns);
-      cb?.({ state: E.publicState(ns, { revealSolution: ns.phase === 'end' }) });
+      cb?.({
+        state: E.publicState(ns, { revealSolution: ns.phase === 'end', isHost: true })
+      });
     });
 
     socket.on('host:prev', async ({ code }: { code: string }, cb?: any) => {
       const s = sessions.get(code);
       if (!s) return cb?.({ error: 'not_found' });
+      if (!hasHostAccess(socket, code)) return cb?.({ error: 'forbidden' });
       const ns = E.prevPhase(s);
       if (ns === s) return cb?.({ error: 'no_prev' });
       sessions.set(code, ns);
@@ -482,12 +576,15 @@ export function attachSocket(io: Server) {
 
       await persistState(code, ns);
       broadcastState(io, code, ns);
-      cb?.({ state: E.publicState(ns, { revealSolution: ns.phase === 'end' }) });
+      cb?.({
+        state: E.publicState(ns, { revealSolution: ns.phase === 'end', isHost: true })
+      });
     });
 
     socket.on('host:reset', async ({ code }: { code: string }, cb?: any) => {
       const s = sessions.get(code);
       if (!s) return cb?.({ error: 'not_found' });
+      if (!hasHostAccess(socket, code)) return cb?.({ error: 'forbidden' });
       const ns = E.resetSession(s);
       sessions.set(code, ns);
       stopClueTimer(code);
@@ -510,12 +607,13 @@ export function attachSocket(io: Server) {
       broadcastState(io, code, ns);
       io.to(`play:${code}`).emit('session:kill');
       io.in(`play:${code}`).disconnectSockets(true);
-      cb?.({ state: E.publicState(ns, { revealSolution: false }) });
+      cb?.({ state: E.publicState(ns, { revealSolution: false, isHost: true }) });
     });
 
     socket.on('host:toggle-pause', async ({ code }: { code: string }, cb?: any) => {
       const s = sessions.get(code);
       if (!s || s.phase !== 'discussion') return cb?.({ error: 'not_discussion' });
+      if (!hasHostAccess(socket, code)) return cb?.({ error: 'forbidden' });
       const ns: any = { ...s };
       if (ns.roundPausedAt) {
         const pauseDur = Math.round((Date.now() - ns.roundPausedAt) / 1000);
@@ -559,6 +657,7 @@ export function attachSocket(io: Server) {
     ) => {
       const s = sessions.get(code);
       if (!s || !s.isCustom) return cb?.({ error: 'not_custom' });
+      if (!hasHostAccess(socket, code)) return cb?.({ error: 'forbidden' });
       if (s.phase !== 'discussion' && s.phase !== 'story' && s.phase !== 'reveal') {
         return cb?.({ error: 'not_discussion' });
       }
@@ -594,6 +693,7 @@ export function attachSocket(io: Server) {
     socket.on('host:close', async ({ code }: { code: string }, cb?: any) => {
       const s = sessions.get(code);
       if (!s) return cb?.({ error: 'not_found' });
+      if (!hasHostAccess(socket, code)) return cb?.({ error: 'forbidden' });
       stopClueTimer(code);
       stopVotingTimer(code);
       sessions.delete(code);
@@ -753,6 +853,7 @@ export function attachSocket(io: Server) {
     ) => {
       const s = sessions.get(code);
       if (!s || !s.isCustom || s.phase !== 'lobby') return cb?.({ error: 'not_custom_lobby' });
+      if (!hasHostAccess(socket, code)) return cb?.({ error: 'forbidden' });
 
       s.customSetup = {
         type: String(setup?.type || '').slice(0, 60),
@@ -786,6 +887,7 @@ export function attachSocket(io: Server) {
     ) => {
       const s = sessions.get(code);
       if (!s || !s.isCustom || s.phase !== 'lobby') return cb?.({ error: 'not_custom_lobby' });
+      if (!hasHostAccess(socket, code)) return cb?.({ error: 'forbidden' });
 
       if (typeof totalRounds === 'number') {
         s.totalRounds = Math.max(1, Math.min(5, Math.floor(totalRounds)));
@@ -859,6 +961,7 @@ export function attachSocket(io: Server) {
     ) => {
       const s = sessions.get(code);
       if (!s || !s.isCustom || s.phase !== 'build') return cb?.({ error: 'not_build' });
+      if (!hasHostAccess(socket, code)) return cb?.({ error: 'forbidden' });
 
       if (!s.customCards) s.customCards = [];
       const idx = s.customCards.findIndex(c => c.name === name);
@@ -881,6 +984,7 @@ export function attachSocket(io: Server) {
     socket.on('custom:start', async ({ code }: { code: string }, cb?: any) => {
       const s = sessions.get(code);
       if (!s || !s.isCustom || s.phase !== 'build') return cb?.({ error: 'not_build' });
+      if (!hasHostAccess(socket, code)) return cb?.({ error: 'forbidden' });
       if (!s.customSetup) return cb?.({ error: 'no_setup' });
       if ((s.customCards?.length ?? 0) < 2) return cb?.({ error: 'need_cards' });
 

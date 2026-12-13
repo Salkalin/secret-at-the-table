@@ -29,7 +29,11 @@ async function bootstrap() {
     }
   }
 
-  const app = Fastify({ logger: true });
+  const app = Fastify({
+    logger: true,
+    trustProxy: true,
+    bodyLimit: 1024 * 1024
+  });
 
   const io = new Server(app.server, {
     path: '/socket.io/',
@@ -49,6 +53,15 @@ async function bootstrap() {
 
   await app.register(cookie);
   await app.register(routes);
+
+  app.get('/healthz', async (_req, reply) => {
+    try {
+      await prisma.$queryRaw`SELECT 1`;
+      return { ok: true };
+    } catch {
+      return reply.code(503).send({ ok: false });
+    }
+  });
 
   const webRoot = path.join(__dirname, '../web');
   await app.register(fastifyStatic, { root: webRoot, prefix: '/' });

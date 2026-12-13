@@ -746,7 +746,7 @@ function HostMasterPanel({
   onToggle: () => void;
 }) {
   const suspects: any[] = state.scenario?.suspects || [];
-  const killerId = state.myKillerId;
+  const killerId = state.killerId;
   const killer = suspects.find((s: any) => s.id === killerId);
   const [cat, setCat] = useState(0);
   const [deal, setDeal] = useState<Record<number, number[]>>({});
@@ -1175,6 +1175,12 @@ export default function Screen() {
   const joinedRef = useRef(false);
   const [injectOpen, setInjectOpen] = useState(false);
   const [masterHidden, setMasterHidden] = useState(false);
+  // Ключ ведущего лежит во фрагменте URL (#k=...), поэтому не попадает
+  // в HTTP-запросы и логи сервера.
+  const hostKey = useRef<string | undefined>(
+    new URLSearchParams(location.hash.replace(/^#/, '')).get('k') || undefined
+  );
+  const [isHost, setIsHost] = useState(Boolean(hostKey.current));
 
 
   const trace = (event: string, data?: any) => {
@@ -1214,13 +1220,18 @@ export default function Screen() {
     const s = sock.current;
     if (!joinedRef.current) {
       joinedRef.current = true;
-      s.emit('screen:join', { code }, (res: any) => {
-        if (res?.state) setState(res.state);
-        if (res?.error) {
-          trace('screen_join_failed', { error: res.error });
-          alert('Сессия не найдена');
+      s.emit(
+        'screen:join',
+        { code, hostKey: hostKey.current },
+        (res: any) => {
+          if (res?.state) setState(res.state);
+          if (typeof res?.isHost === 'boolean') setIsHost(res.isHost);
+          if (res?.error) {
+            trace('screen_join_failed', { error: res.error });
+            alert('Сессия не найдена');
+          }
         }
-      });
+      );
     }
     const onState = (st: any) => setState(st);
     s.on('state', onState);
@@ -1402,6 +1413,12 @@ export default function Screen() {
       {scenario.id === 'theatre' && phase === 'results' && round >= 4 && <HtmlScene html={THEATRE_RESULT_4_HTML} effect={theatreResult4Fx} />}
       {scenario.id === 'theatre' && phase === 'end' && <HtmlScene html={THEATRE_END_HTML} effect={theatreEndFx} />}
 
+      {!isHost && (
+        <div className="fixed top-3 left-1/2 -translate-x-1/2 z-30 px-3 py-1.5 rounded-full border border-line bg-black/70 text-[11px] text-muted">
+          Режим просмотра · управление доступно только ведущему
+        </div>
+      )}
+
       <Header
         phase={phase}
         scenario={scenario}
@@ -1428,7 +1445,7 @@ export default function Screen() {
           state.isDemo ? (
             <DemoIntro scenario={scenario} advance={advance} busy={busy} />
           ) : (
-            <Intro scenario={scenario} advance={advance} goBack={goBack} busy={busy} />
+            <Intro scenario={scenario} cluesCount={state.totalClues || 0} advance={advance} goBack={goBack} busy={busy} />
           )
         )}
 
@@ -1463,6 +1480,7 @@ export default function Screen() {
                 scenario={scenario}
                 chapter={chapter}
                 clues={clues}
+                clueSlots={state.clueSlots || []}
                 revealedClueIndices={revealedClueIndices || []}
                 round={round}
                 roundStartedAt={roundStartedAt}
@@ -1483,6 +1501,7 @@ export default function Screen() {
               scenario={scenario}
               chapter={chapter}
               clues={clues}
+              clueSlots={state.clueSlots || []}
               revealedClueIndices={revealedClueIndices || []}
               round={round}
               roundStartedAt={roundStartedAt}
@@ -1614,7 +1633,8 @@ export default function Screen() {
             teams={teams}
             suspects={scenario.suspects}
             eliminated={eliminated}
-            eliminationOrder={scenario.eliminationOrder}
+            eliminationOrder={state.eliminationOrder ?? scenario.eliminationOrder}
+            killerId={state.killerId}
             advance={advance}
             round={round}
             totalRounds={totalRounds}
@@ -1865,7 +1885,7 @@ function Lobby({ code, qr, teams, advance, goBack, busy, sock, trace }: any) {
 // INTRO
 // ============================================================
 
-function Intro({ scenario, advance, goBack, busy }: any) {
+function Intro({ scenario, cluesCount, advance, goBack, busy }: any) {
   const audio = useAudioButton(scenario.rulesAudioUrl);
   return (
     <div className="grid md:grid-cols-2 gap-10 lg:gap-16 items-start">
@@ -1897,7 +1917,7 @@ function Intro({ scenario, advance, goBack, busy }: any) {
             <dt className="text-xs uppercase tracking-widest text-accent">Формат</dt>
             <dd className="text-muted">
               4 раунда расследования · {scenario.suspects.length} подозреваемых
-              {scenario.clues ? ` · ${scenario.clues.length} улик` : ''}
+              {cluesCount ? ` · ${cluesCount} улик` : ''}
             </dd>
           </div>
         </dl>
@@ -2062,6 +2082,8 @@ function ClueAudioButton({ url }: { url?: string }) {
 
 function Discussion({
   scenario,
+  clues,
+  clueSlots,
   revealedClueIndices,
   round,
   roundStartedAt,
@@ -2090,28 +2112,31 @@ function Discussion({
   const elapsedCapped = Math.min(elapsed, duration);
   const left = Math.max(0, duration - elapsed);
 
-  const allClues = scenario.clues || [];
-  const roundClues =
-    round >= 4
-      ? allClues.map((c: any, i: number) => ({ c, i }))
-      : allClues
-          .map((c: any, i: number) => ({ c, i }))
-          .filter((x: any) => x.c.round === round);
+  const revealedById = new Map<number, any>();
+  (revealedClueIndices || []).forEach((idx: number, pos: number) => {
+    if (clues?.[pos]) revealedById.set(idx, clues[pos]);
+  });
 
-  const nextMark = clueTimesSec.find((t: number) => t > elapsedCapped);
-
+  const slots: Array<{ index: number; round: number; timeSec: number }> =
+    clueSlots || [];
+  const roundSlots = round >= 4 ? slots : slots.filter(x => x.round === round);
+  const roundClues = roundSlots.map(x => ({
+    ...x,
+    c: revealedById.get(x.index) || null
+  }));
   const archiveClues =
     round >= 4
       ? []
-      : allClues
-          .map((c: any, i: number) => ({ c, i }))
-          .filter((x: any) => x.c.round < round && revealedClueIndices.includes(x.i));
+      : slots
+          .filter(x => x.round < round && revealedById.has(x.index))
+          .map(x => ({ ...x, c: revealedById.get(x.index) }));
+
+  const nextMark = clueTimesSec.find((t: number) => t > elapsedCapped);
 
   const playAll = () => {
     const urls = roundClues
-      .filter(({ i }: any) => revealedClueIndices.includes(i))
-      .map(({ c }: any) => c.audioUrl)
-      .filter(Boolean);
+      .filter(x => x.c?.audioUrl)
+      .map(x => x.c.audioUrl);
     if (urls.length) audioGlobal.playQueue(urls);
   };
 
@@ -2195,7 +2220,7 @@ function Discussion({
           <i className="fa-solid fa-thumbtack text-accent text-base" />
           Доска улик
         </h3>
-        {roundClues.some(({ c, i }: any) => c.audioUrl && revealedClueIndices.includes(i)) && (
+        {roundClues.some((x: any) => x.c?.audioUrl) && (
           <button
             onClick={playAll}
             className="px-4 py-2 rounded-lg border border-line bg-panel hover:bg-panel2 text-sm flex items-center gap-2"
@@ -2207,13 +2232,13 @@ function Discussion({
       </div>
 
       <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
-        {roundClues.map(({ c, i }: any) => {
-          const revealed = revealedClueIndices.includes(i);
-          const markTime = clueTimesSec[roundClues.findIndex((x: any) => x.i === i)] || 0;
+        {roundClues.map((x: any) => {
+          const { c, index, timeSec } = x;
+          const revealed = revealedClueIndices.includes(index) && !!c;
           if (revealed) {
             return (
               <div
-                key={i}
+                key={index}
                 className="rounded-lg p-5 text-[#2a1c14] flex flex-col min-h-[190px]"
                 style={{
                   background:
@@ -2234,14 +2259,14 @@ function Discussion({
           }
           return (
             <div
-              key={i}
+              key={index}
               className="rounded-lg min-h-[190px] flex flex-col items-center justify-center gap-2.5 text-center p-5 border border-dashed border-line bg-panel/40"
             >
               <i className="fa-solid fa-lock text-accent text-lg opacity-70" />
               <b className="font-mono text-2xl text-text font-medium tabular-nums">
-                {fmt(Math.max(0, markTime - elapsedCapped))}
+                {fmt(Math.max(0, (timeSec || 0) - elapsedCapped))}
               </b>
-              <span className="text-[12px] text-muted tracking-wide">до улики {pad(i + 1)}</span>
+              <span className="text-[12px] text-muted tracking-wide">до улики {pad(index + 1)}</span>
             </div>
           );
         })}
@@ -2253,9 +2278,9 @@ function Discussion({
             Из прошлых глав
           </div>
           <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4 mt-3.5">
-            {archiveClues.map(({ c, i }: any) => (
+            {archiveClues.map(({ c, index }: any) => (
               <div
-                key={i}
+                key={index}
                 className="rounded-lg p-5 text-[#2a1c14] flex flex-col min-h-[190px] opacity-80"
                 style={{
                   background:
@@ -2604,6 +2629,7 @@ function Results({
   suspects,
   eliminated,
   eliminationOrder,
+  killerId,
   advance,
   round,
   totalRounds,
@@ -2616,8 +2642,6 @@ function Results({
   const isLast = round >= totalRounds;
 
   if (isLast) {
-    const killerId = safeSuspects.find((s: any) => s.isGuilty)?.id;
-
     const lastInOrder =
       Array.isArray(eliminationOrder) && eliminationOrder.length > 0
         ? eliminationOrder[eliminationOrder.length - 1]

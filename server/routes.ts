@@ -1,4 +1,5 @@
 import { FastifyInstance } from 'fastify';
+import { randomBytes } from 'node:crypto';
 import { prisma } from './db.js';
 import * as A from './auth.js';
 import * as E from './engine.js';
@@ -7,6 +8,42 @@ import { SCENARIOS } from './scenarios.js';
 import { accountRoutes } from './account.js';
 import { paymentRoutes } from './payments/routes.js';
 import { getAllScenariosMerged, getScenarioMerged } from './scenarios-merge.js';
+
+const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+const FREE_SCENARIOS = new Set(['dinner']);
+const FULL_ACCESS_EMAILS = new Set(
+  (process.env.FULL_ACCESS_EMAILS || '')
+    .split(',')
+    .map(e => e.trim().toLowerCase())
+    .filter(Boolean)
+);
+
+const newHostKey = () => randomBytes(24).toString('hex');
+
+async function activeUser(auth: A.JwtPayload | null) {
+  if (!auth) return null;
+  const user = await prisma.user.findUnique({ where: { id: auth.uid } });
+  if (!user || !user.active) return null;
+  if (user.expiresAt && user.expiresAt < new Date()) return null;
+  return user;
+}
+
+async function hasScenarioAccess(
+  userId: string,
+  role: string,
+  email: string,
+  scenarioId: string
+) {
+  if (role === 'ADMIN') return true;
+  if (FREE_SCENARIOS.has(scenarioId)) return true;
+  if (FULL_ACCESS_EMAILS.has(email.toLowerCase())) return true;
+  // В разработке все сюжеты доступны, чтобы можно было тестировать контент.
+  if (process.env.NODE_ENV !== 'production') return true;
+  const purchase = await prisma.purchase.findUnique({
+    where: { userId_scenarioId: { userId, scenarioId } }
+  });
+  return !!purchase;
+}
 
 type Level = 'info' | 'warn' | 'error';
 type LogArgs = {
@@ -64,9 +101,19 @@ export async function routes(app: FastifyInstance) {
 
   app.post('/api/admin/hosts', async (req, reply) => {
     if (!A.requireRole(req, reply, 'ADMIN')) return;
-    const { email, password, firstName, lastName, expiresAt, description, phone, address } =
-      (req.body as any) || {};
+    const {
+      email: rawEmail,
+      password,
+      firstName, lastName, expiresAt, description, phone, address
+    } = (req.body as any) || {};
+    const email = typeof rawEmail === 'string' ? rawEmail.trim().toLowerCase() : '';
     if (!email || !password) return reply.code(400).send({ error: 'missing' });
+    if (!EMAIL_RE.test(email) || email.length > 254) {
+      return reply.code(400).send({ error: 'bad_email' });
+    }
+    if (typeof password !== 'string' || password.length < 8 || password.length > 128) {
+      return reply.code(400).send({ error: 'weak_password' });
+    }
 
     const exists = await prisma.user.findUnique({ where: { email } });
     if (exists) return reply.code(409).send({ error: 'exists' });
@@ -220,10 +267,11 @@ export async function routes(app: FastifyInstance) {
 
   // ---- Host ----
   app.get('/api/host/sessions', async (req, reply) => {
-    const auth = A.getAuthFromCookie(req);
-    if (!auth) return reply.code(401).send({ error: 'unauthorized' });
+    const user = await activeUser(A.getAuthFromCookie(req));
+    if (!user) return reply.code(401).send({ error: 'unauthorized' });
+    if (user.role === 'PLAYER') return reply.code(403).send({ error: 'forbidden' });
     return prisma.gameSession.findMany({
-      where: { hostId: auth.uid },
+      where: { hostId: user.id },
       orderBy: { createdAt: 'desc' },
       take: 30,
       select: { id: true, code: true, scenario: true, status: true, createdAt: true, endedAt: true }
@@ -231,8 +279,9 @@ export async function routes(app: FastifyInstance) {
   });
 
 app.post('/api/host/sessions', async (req, reply) => {
-  const auth = A.getAuthFromCookie(req);
-  if (!auth) return reply.code(401).send({ error: 'unauthorized' });
+  const user = await activeUser(A.getAuthFromCookie(req));
+  if (!user) return reply.code(401).send({ error: 'unauthorized' });
+  if (user.role === 'PLAYER') return reply.code(403).send({ error: 'forbidden' });
 
   const {
     scenarioId,
@@ -253,14 +302,15 @@ app.post('/api/host/sessions', async (req, reply) => {
 
     const state = E.createInitialState(code, 'custom', false, {
       isCustom: true,
-      totalRounds: totalRounds || 3,
-      roundDurationSec: roundDurationSec || 600
+      totalRounds: Math.max(1, Math.min(5, Math.floor(Number(totalRounds) || 3))),
+      roundDurationSec: Math.max(60, Math.min(1800, Math.floor(Number(roundDurationSec) || 600)))
     });
+    state.hostKey = newHostKey();
 
     const session = await prisma.gameSession.create({
       data: {
         code,
-        hostId: auth.uid,
+        hostId: user.id,
         scenario: 'custom',
         state: state as any,
         status: 'lobby'
@@ -272,7 +322,7 @@ app.post('/api/host/sessions', async (req, reply) => {
       sessionId: session.id,
       code,
       event: 'session:create',
-      actor: auth.uid,
+      actor: user.id,
       payload: {
         isCustom: true,
         totalRounds: state.totalRounds,
@@ -280,14 +330,17 @@ app.post('/api/host/sessions', async (req, reply) => {
       }
     });
 
-    return { code, id: session.id };
+    return { code, id: session.id, hostKey: state.hostKey };
   }
 
   // ============================================================
-  // ОБЫЧНЫЙ СЦЕНАРИЙ (как было)
+  // ОБЫЧНЫЙ СЦЕНАРИЙ
   // ============================================================
   const sc = await getScenarioMerged(scenarioId);
   if (!sc) return reply.code(400).send({ error: 'bad_scenario' });
+  if (!(await hasScenarioAccess(user.id, user.role, user.email, sc.id))) {
+    return reply.code(403).send({ error: 'scenario_locked' });
+  }
 
   let code = E.generateCode();
   while (await prisma.gameSession.findUnique({ where: { code } })) {
@@ -295,12 +348,13 @@ app.post('/api/host/sessions', async (req, reply) => {
   }
 
   const state = E.createInitialState(code, sc.id, !!isDemo);
+  state.hostKey = newHostKey();
   // Клонируем сценарий, чтобы host:inject-clue не мутировал общий SCENARIOS
   state.scenarioData = JSON.parse(JSON.stringify(sc));
   const session = await prisma.gameSession.create({
     data: {
       code,
-      hostId: auth.uid,
+      hostId: user.id,
       scenario: sc.id,
       state: state as any,
       status: 'lobby'
@@ -312,7 +366,7 @@ app.post('/api/host/sessions', async (req, reply) => {
     sessionId: session.id,
     code,
     event: 'session:create',
-    actor: auth.uid,
+    actor: user.id,
     payload: {
       scenarioId: sc.id,
       scenarioTitle: sc.title,
@@ -323,7 +377,7 @@ app.post('/api/host/sessions', async (req, reply) => {
     }
   });
 
-  return { code, id: session.id };
+  return { code, id: session.id, hostKey: state.hostKey };
 });
 
 // ============================================
@@ -370,12 +424,25 @@ app.delete('/api/admin/scenarios/:id', async (req, reply) => {
     if (!A.requireRole(req, reply, 'ADMIN')) return;
     const { id } = req.params as any;
     const {
-      email, password, firstName, lastName,
+      email: rawEmail, password, firstName, lastName,
       expiresAt, description, phone, address
     } = (req.body as any) || {};
+    const email = rawEmail === undefined
+      ? undefined
+      : String(rawEmail).trim().toLowerCase();
 
     const u = await prisma.user.findUnique({ where: { id } });
     if (!u) return reply.code(404).send({ error: 'not_found' });
+    if (u.role !== 'HOST') return reply.code(400).send({ error: 'not_a_host' });
+
+    if (email !== undefined && (!EMAIL_RE.test(email) || email.length > 254)) {
+      return reply.code(400).send({ error: 'bad_email' });
+    }
+    if (password !== undefined && password !== '') {
+      if (typeof password !== 'string' || password.length < 8 || password.length > 128) {
+        return reply.code(400).send({ error: 'weak_password' });
+      }
+    }
 
     // если меняется email — проверить уникальность
     if (email && email !== u.email) {
@@ -496,22 +563,23 @@ function toTsObject(value: any, indent: number): string {
   return 'undefined';
 }
 
-  // Email'ы, которым доступны все сюжеты (для тестирования)
-  const FULL_ACCESS_EMAILS = [
-    '1',
-    'hottabbych.com@yandex.ru'   // ← впиши свой email сюда
-  ];
-
   app.get('/api/scenarios', async (req) => {
-    const auth = A.getAuthFromCookie(req);
-    let email = '';
-    if (auth?.uid) {
-      const user = await prisma.user.findUnique({ where: { id: auth.uid } });
-      email = (user?.email ?? '').toLowerCase();
-    }
-    const hasFullAccess = FULL_ACCESS_EMAILS
-      .map(e => e.toLowerCase())
-      .includes(email);
+    const user = await activeUser(A.getAuthFromCookie(req));
+    const owned = user
+      ? new Set(
+          (
+            await prisma.purchase.findMany({
+              where: { userId: user.id },
+              select: { scenarioId: true }
+            })
+          ).map(p => p.scenarioId)
+        )
+      : new Set<string>();
+    const hasFullAccess = !!user && (
+      user.role === 'ADMIN' ||
+      FULL_ACCESS_EMAILS.has(user.email.toLowerCase()) ||
+      process.env.NODE_ENV !== 'production'
+    );
 
     const list = await getAllScenariosMerged();
     return list.map(s => ({
@@ -519,7 +587,11 @@ function toTsObject(value: any, indent: number): string {
       title: s.title,
       description: s.description,
       icon: s.icon,
-      isLocked: s.id !== 'dinner' && !hasFullAccess
+      isLocked: !(
+        hasFullAccess ||
+        FREE_SCENARIOS.has(s.id) ||
+        owned.has(s.id)
+      )
     }));
   });
 

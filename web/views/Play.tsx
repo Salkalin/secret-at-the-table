@@ -419,7 +419,8 @@ function CustomTabsScreen({
   nickname,
   round,
   roundStartedAt,
-  roundDurationSec
+  roundDurationSec,
+  isKiller
 }: {
   state: any;
   myTeam: any;
@@ -427,6 +428,7 @@ function CustomTabsScreen({
   round: number;
   roundStartedAt?: number | null;
   roundDurationSec?: number;
+  isKiller: boolean;
 }) {
   const clues: any[] = state.clues || [];
   const [tab, setTab] = useState<'clues' | 'story'>('clues');
@@ -434,9 +436,7 @@ function CustomTabsScreen({
   const [now, setNow] = useState(Date.now());
   const eliminatedIds: string[] = state.eliminatedTeamIds || [];
   const iAmOut = !!myTeam && eliminatedIds.includes(myTeam.id);
-  const killerId = state.myKillerId;
-  const myCard = (state.scenario?.suspects || []).find((s: any) => s.name === nickname);
-  const iAmKiller = !!(killerId && myCard && myCard.id === killerId);
+  const iAmKiller = !!isKiller;
 
   useEffect(() => {
     setSeenCount(clues.length);
@@ -776,21 +776,15 @@ function CustomResultsScreen({
 function CustomRevealScreen({
   state,
   myTeam,
-  nickname
+  isKiller,
+  hasRole
 }: {
   state: any;
   myTeam: any;
-  nickname: string;
+  isKiller: boolean;
+  hasRole: boolean;
 }) {
-  // myKillerId приходит в фазе reveal (см. publicState)
-  const killerId = state.myKillerId;
-  // Ищем свою карточку по нику (customCards на клиенте нет, но ник есть)
-  const myCard = (state.scenario?.suspects || []).find(
-    (s: any) => s.name === nickname
-  );
-  const isKiller = !!(killerId && myCard && myCard.id === killerId);
-  // Если свою карточку не нашли (ник не совпал) — считаем невиновным
-  const known = !!myCard;
+  const known = !!myTeam?.suspectId && hasRole;
 
   return (
     <div className="relative min-h-screen flex justify-center bg-[#0e0d0c] text-[#e8e2d6] overflow-hidden">
@@ -876,6 +870,7 @@ export default function Play() {
   const [showTeamPicker, setShowTeamPicker] = useState(false);
   const [teamList, setTeamList] = useState<any[]>([]);
   const [hostClaimed, setHostClaimed] = useState(false);
+  const [myRole, setMyRole] = useState<{ suspectId: string | null; isKiller: boolean } | null>(null);
 
   // Живое отслеживание состояния сессии до входа: как только кто-то занял
   // роль ведущего (экран /screen/<код> или «Я ведущий» с телефона) — блокируем выбор.
@@ -928,6 +923,12 @@ export default function Play() {
     } catch {}
   };
 
+  const applyRole = (res: any) => {
+    if (typeof res?.isKiller === 'boolean') {
+      setMyRole({ suspectId: res.suspectId ?? null, isKiller: res.isKiller });
+    }
+  };
+
   useEffect(() => {
     const s = sock.current;
     const onState = (st: any) => {
@@ -942,18 +943,22 @@ export default function Play() {
       lastStateRef.current = st;
     };
     s.on('state', onState);
+    const onRole = (role: any) => setMyRole(role);
+    s.on('role', onRole);
 
     const onKill = () => {
       setJoined(false);
       setTeamId(null);
       setState(null);
       setIsCaptain(false);
+      setMyRole(null);
       if (code) localStorage.removeItem(`team_${code}`);
     };
     s.on('session:kill', onKill);
 
     return () => {
       s.off('state', onState);
+      s.off('role', onRole);
       s.off('session:kill', onKill);
     };
   }, [code]);
@@ -988,6 +993,7 @@ export default function Play() {
           setIsCaptain(res.isCaptain);
           setTeamId(res.teamId);
           setState(res.state);
+          applyRole(res);
           trace('auto_reconnect_success', { teamId: res.teamId });
         }
       );
@@ -1000,7 +1006,9 @@ export default function Play() {
   // Второй конкурент получает already_claimed и остаётся участником.
   function claimHost(done: (ok: boolean) => void) {
     trace('host_claim_attempt', {});
-    sock.current.emit('host:claim', { code }, (res: any) => {
+    const hostKey =
+      new URLSearchParams(location.hash.replace(/^#/, '')).get('k') || undefined;
+    sock.current.emit('host:claim', { code, hostKey }, (res: any) => {
       if (res?.error) {
         trace('host_claim_failed', { error: res.error });
         setHostClaimed(true);
@@ -1047,6 +1055,7 @@ export default function Play() {
           setTeamId(res.teamId);
           setIsCaptain(false);
           setState(res.state);
+          applyRole(res);
           if (res.teamId) localStorage.setItem(`team_${code}`, res.teamId);
           trace('join_success', { teamId: res.teamId });
         }
@@ -1118,6 +1127,7 @@ export default function Play() {
         setIsCaptain(res.isCaptain);
         setTeamId(res.teamId);
         setState(res.state);
+        applyRole(res);
         if (res.teamId) localStorage.setItem(`team_${code}`, res.teamId);
         trace('join_success', { teamId: res.teamId, isCaptain: res.isCaptain });
       }
@@ -1151,6 +1161,7 @@ export default function Play() {
           setIsCaptain(res.isCaptain);
           setTeamId(res.teamId);
           setState(res.state);
+          applyRole(res);
           if (res.teamId) localStorage.setItem(`team_${code}`, res.teamId);
           setShowTeamPicker(false);
         }
@@ -1228,7 +1239,14 @@ export default function Play() {
 
   // ===== CUSTOM: показ ролей =====
   if (state.isCustom && phase === 'reveal') {
-    return <CustomRevealScreen state={state} myTeam={myTeam} nickname={nickname} />;
+    return (
+      <CustomRevealScreen
+        state={state}
+        myTeam={myTeam}
+        isKiller={!!myRole?.isKiller}
+        hasRole={!!myRole}
+      />
+    );
   }
 
   if (phase === 'lobby') {
@@ -1255,6 +1273,7 @@ export default function Play() {
           myTeam={myTeam}
           nickname={nickname}
           round={round}
+          isKiller={!!myRole?.isKiller}
         />
       );
     }
@@ -1270,6 +1289,7 @@ export default function Play() {
           round={round}
           roundStartedAt={state.roundStartedAt}
           roundDurationSec={state.roundDurationSec}
+          isKiller={!!myRole?.isKiller}
         />
       );
     }
@@ -1385,7 +1405,8 @@ function JoinScreen({ code, nickname, setNickname, wantCaptain, setWantCaptain, 
       onClaimHost((ok: boolean) => {
         setBusy(false);
         if (ok) {
-          location.href = `/screen/${code}`;
+          const key = new URLSearchParams(location.hash.replace(/^#/, '')).get('k');
+          location.href = `/screen/${code}${key ? `#k=${encodeURIComponent(key)}` : ''}`;
         } else {
           setClaimErr(true);
           setWantCaptain(false);

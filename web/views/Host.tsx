@@ -60,6 +60,11 @@ export default function Host() {
       .then(setSessions)
       .catch(() => (location.href = '/'));
 
+  const openScreen = (r: { code: string; hostKey: string }) => {
+    // Ключ ведущего передаём во фрагменте: он не уходит на сервер в HTTP-запросах.
+    location.href = `/screen/${r.code}#k=${encodeURIComponent(r.hostKey)}`;
+  };
+
   async function createSession() {
     if (busy) return;
     setBusy(true);
@@ -70,11 +75,11 @@ export default function Host() {
         const pick = available[Math.floor(Math.random() * available.length)];
         scenarioId = pick?.id || 'dinner';
       }
-      const r = await api<{ code: string }>('/api/host/sessions', {
+      const r = await api<{ code: string; hostKey: string }>('/api/host/sessions', {
         method: 'POST',
         body: JSON.stringify({ scenarioId })
       });
-      location.href = `/screen/${r.code}`;
+      openScreen(r);
     } catch (e) {
       setBusy(false);
       alert('Ошибка: не удалось создать сессию');
@@ -207,11 +212,11 @@ export default function Host() {
           onClick={async () => {
             setBusy(true);
             try {
-              const r = await api<{ code: string }>('/api/host/sessions', {
+              const r = await api<{ code: string; hostKey: string }>('/api/host/sessions', {
                 method: 'POST',
                 body: JSON.stringify({ isCustom: true })
               });
-              location.href = `/screen/${r.code}`;
+              openScreen(r);
             } catch {
               setBusy(false);
               alert('Не удалось создать конструктор');
@@ -227,11 +232,11 @@ export default function Host() {
           onClick={async () => {
             setBusy(true);
             try {
-              const r = await api<{ code: string }>('/api/host/sessions', {
+              const r = await api<{ code: string; hostKey: string }>('/api/host/sessions', {
                 method: 'POST',
                 body: JSON.stringify({ scenarioId: 'dinner', isDemo: true })
               });
-              location.href = `/screen/${r.code}`;
+              openScreen(r);
             } catch {
               setBusy(false);
               alert('Не удалось создать демо-сессию');
