@@ -46,7 +46,9 @@ export async function paymentRoutes(app: FastifyInstance) {
     return list.map(publicPayment);
   });
 
-  app.post('/api/payments', async (req, reply) => {
+  app.post('/api/payments', {
+    config: { rateLimit: { max: 10, timeWindow: '1 minute' } }
+  }, async (req, reply) => {
     const auth = A.getAuthFromCookie(req);
     if (!auth) return reply.code(401).send({ error: 'unauthorized' });
     const { purpose, amount, scenarioId } = (req.body as any) || {};
@@ -88,7 +90,9 @@ export async function paymentRoutes(app: FastifyInstance) {
     return publicPayment(p);
   });
 
-  app.post('/api/scenarios/:id/buy', async (req, reply) => {
+  app.post('/api/scenarios/:id/buy', {
+    config: { rateLimit: { max: 10, timeWindow: '1 minute' } }
+  }, async (req, reply) => {
     const auth = A.getAuthFromCookie(req);
     if (!auth) return reply.code(401).send({ error: 'unauthorized' });
     const { id } = req.params as any;

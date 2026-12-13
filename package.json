@@ -9,21 +9,32 @@
     "dev:web": "vite",
     "build": "vite build && tsc -p tsconfig.server.json",
     "start": "node dist/server/index.js",
+    "typecheck": "tsc --noEmit && tsc -p tsconfig.server.json --noEmit",
+    "test": "tsx --test server/engine.test.ts",
     "prisma:migrate": "prisma migrate dev",
     "prisma:deploy": "prisma migrate deploy",
     "prisma:generate": "prisma generate"
   },
+  "engines": {
+    "node": ">=20"
+  },
+  "overrides": {
+    "deepmerge-ts": "^8.0.0",
+    "effect": "^3.22.6"
+  },
   "dependencies": {
     "@fastify/cookie": "^10.0.1",
-    "@fastify/static": "^8.0.3",
+    "@fastify/rate-limit": "^10.3.0",
+    "@fastify/static": "^11.0.0",
     "@prisma/client": "^6.2.1",
     "argon2": "^0.41.1",
     "fastify": "^5.2.0",
     "jsonwebtoken": "^9.0.2",
+    "prisma": "^6.2.1",
     "qrcode": "^1.5.4",
     "react": "^18.3.1",
     "react-dom": "^18.3.1",
-    "react-router-dom": "^6.28.0",
+    "react-router-dom": "^7.18.7",
     "socket.io": "^4.8.1",
     "socket.io-client": "^4.8.1",
     "three": "^0.186.1"
@@ -39,7 +50,6 @@
     "autoprefixer": "^10.4.20",
     "concurrently": "^9.1.0",
     "postcss": "^8.4.49",
-    "prisma": "^6.2.1",
     "tailwindcss": "^3.4.17",
     "tsx": "^4.19.2",
     "typescript": "^5.7.2",

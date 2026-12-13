@@ -181,8 +181,17 @@ export async function routes(app: FastifyInstance) {
       }
     });
 
-    // Считаем метрики для каждой сессии — быстро, по логам в памяти
+    // Считаем метрики для каждой сессии
     const result = await Promise.all(sessions.map(async s => {
+      const state: any = s.state || {};
+      const scenario =
+        state.scenarioData ||
+        SCENARIOS.find(x => x.id === s.scenario) ||
+        SCENARIOS[0];
+      const killerId =
+        scenario?.killerId ??
+        scenario?.suspects?.find((x: any) => x.isGuilty)?.id;
+
       const logs = await prisma.gameLog.findMany({
         where: { sessionId: s.id },
         select: { event: true, payload: true, createdAt: true },
@@ -190,31 +199,51 @@ export async function routes(app: FastifyInstance) {
       });
 
       // Средняя длительность обсуждения
-      const discLogs = logs.filter(l => l.event === 'phase:advance' && (l.payload as any)?.to === 'voting' && (l.payload as any)?.from === 'discussion');
+      const discLogs = logs.filter(
+        l =>
+          (l.event === 'phase:advance' || l.event === 'discussion:auto-advance') &&
+          (l.event === 'discussion:auto-advance' ||
+            ((l.payload as any)?.to === 'voting' &&
+              (l.payload as any)?.from === 'discussion'))
+      );
       const discDurations: number[] = [];
       for (const dl of discLogs) {
         const p = dl.payload as any;
-        if (p.durationInPrevPhaseSec && p.durationInPrevPhaseSec > 0) discDurations.push(p.durationInPrevPhaseSec);
+        if (p.durationInPrevPhaseSec && p.durationInPrevPhaseSec > 0) {
+          discDurations.push(p.durationInPrevPhaseSec);
+        } else if (p.durationSec && p.durationSec > 0) {
+          discDurations.push(p.durationSec);
+        }
       }
-      const avgDiscussionSec = discDurations.length ? Math.round(discDurations.reduce((a, b) => a + b, 0) / discDurations.length) : null;
+      const avgDiscussionSec = discDurations.length
+        ? Math.round(discDurations.reduce((a, b) => a + b, 0) / discDurations.length)
+        : null;
 
       // Голоса: правильные/всего
       const votes = logs.filter(l => l.event === 'vote');
       const correctVotes = votes.filter(v => {
         const p = v.payload as any;
-        // s3 — убийца в dinner, t4 — в theatre, v5 — в manor
-        const killerIds = new Set(['s3', 'v5', 't4']);
-        return killerIds.has(p?.suspectId);
+        return !!killerId && p?.suspectId === killerId;
       }).length;
 
       // Среднее время до голоса
-      const voteTimes = votes.map(v => (v.payload as any)?.timeToVoteSec).filter((n: number) => typeof n === 'number');
-      const avgVoteDelaySec = voteTimes.length ? Math.round(voteTimes.reduce((a, b) => a + b, 0) / voteTimes.length) : null;
+      const voteTimes = votes
+        .map(v => (v.payload as any)?.timeToVoteSec)
+        .filter((n: number) => typeof n === 'number');
+      const avgVoteDelaySec = voteTimes.length
+        ? Math.round(voteTimes.reduce((a, b) => a + b, 0) / voteTimes.length)
+        : null;
 
-      // Средний размер команды
-      const teamJoins = logs.filter(l => l.event === 'player:join');
-      const playersCount = s._count.players;
-      const avgTeamSize = playersCount > 0 && s._count.logs > 0 ? Math.round(playersCount * 10) / 10 : null;
+      // Игроки/команды из состояния сессии
+      const stateTeams = Array.isArray(state.teams) ? state.teams : [];
+      const playersCount =
+        stateTeams.reduce(
+          (n: number, t: any) => n + (Array.isArray(t.players) ? t.players.length : 0),
+          0
+        ) || s._count.players;
+      const avgTeamSize = stateTeams.length
+        ? Math.round((playersCount / stateTeams.length) * 10) / 10
+        : null;
 
       return {
         id: s.id,

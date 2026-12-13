@@ -1,5 +1,6 @@
 import Fastify from 'fastify';
 import cookie from '@fastify/cookie';
+import rateLimit from '@fastify/rate-limit';
 import fastifyStatic from '@fastify/static';
 import { Server } from 'socket.io';
 import path from 'node:path';
@@ -52,6 +53,7 @@ async function bootstrap() {
   attachSocket(io);
 
   await app.register(cookie);
+  await app.register(rateLimit, { global: false });
   await app.register(routes);
 
   app.get('/healthz', async (_req, reply) => {

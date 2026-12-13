@@ -76,6 +76,8 @@ export type GameState = {
   roundPausedAt: number | null;
   roundPausedTotalMs: number;
   votingStartedAt: number | null;
+  /** Время последней активности — для TTL/очистки сессий. */
+  lastActivityAt?: number;
 
   // ===== конструктор =====
   isCustom?: boolean;
@@ -136,7 +138,8 @@ export function createInitialState(
     finishedAt: null,
     roundPausedAt: null,
     roundPausedTotalMs: 0,
-    votingStartedAt: null
+    votingStartedAt: null,
+    lastActivityAt: Date.now()
   };
 }
 
@@ -520,6 +523,11 @@ export function nextPhase(s: GameState): GameState {
     default:
       break;
   }
+  // Пауза не должна «переезжать» в следующую фазу/раунд.
+  if (ns.phase !== s.phase || ns.round !== s.round) {
+    ns.roundPausedAt = null;
+    ns.roundPausedTotalMs = 0;
+  }
   return ns;
 }
 
@@ -563,6 +571,8 @@ export function prevPhase(s: GameState): GameState {
 
     case 'voting':
       ns.phase = 'discussion';
+      ns.roundStartedAt = Date.now();
+      ns.votingStartedAt = null;
       ns.teams.forEach(t => (t.vote = null));
       break;
 
@@ -571,6 +581,10 @@ export function prevPhase(s: GameState): GameState {
     case 'lobby':
     default:
       return s;
+  }
+  if (ns.phase !== s.phase || ns.round !== s.round) {
+    ns.roundPausedAt = null;
+    ns.roundPausedTotalMs = 0;
   }
   return ns;
 }
@@ -585,6 +599,23 @@ export function resetSession(s: GameState): GameState {
   ns.hostKey = s.hostKey;
   // Для обычных сюжетов сохраняем клон сценария с админскими правками.
   if (!s.isCustom) ns.scenarioData = s.scenarioData;
+  // Команды и капитаны остаются за столом — не заставляем всех
+  // переподключаться и заново вводить имена.
+  ns.teams = s.teams.map(t => ({
+    ...t,
+    score: 0,
+    vote: null,
+    roundScores: [],
+    suspectId: null,
+    players: (t.players || []).map(p => ({ ...p }))
+  }));
+  // Кастомный конструктор продолжает с теми же карточками.
+  if (s.isCustom) {
+    ns.customSetup = s.customSetup;
+    ns.customCards = s.customCards;
+    ns.customGenerated = false;
+    ns.hostClaimed = s.hostClaimed;
+  }
   return ns;
 }
 

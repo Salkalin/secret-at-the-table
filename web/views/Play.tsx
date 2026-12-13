@@ -1002,6 +1002,33 @@ export default function Play() {
     return () => clearTimeout(t);
   }, [code, joined]);
 
+  // После обрыва сети socket переподключается, но сервер уже не помнит
+  // teamId/captain в socket.data. Повторяем join по сохранённой команде.
+  useEffect(() => {
+    if (!joined || !code) return;
+    const s = sock.current;
+    const rejoin = () => {
+      const name = nickname.trim() || localStorage.getItem('detective_name') || '';
+      const team = teamId || localStorage.getItem(`team_${code}`) || '';
+      if (!name || !team) return;
+      s.emit(
+        'player:join',
+        { code, nickname: name, wantCaptain: false, reconnectTeamId: team },
+        (res: any) => {
+          if (res?.error) return;
+          setState(res.state);
+          setTeamId(res.teamId);
+          setIsCaptain(res.isCaptain);
+          applyRole(res);
+        }
+      );
+    };
+    s.on('connect', rejoin);
+    return () => {
+      s.off('connect', rejoin);
+    };
+  }, [code, joined, teamId, nickname]);
+
   // Занять роль ведущего с телефона: атомарный host:claim на сервере.
   // Второй конкурент получает already_claimed и остаётся участником.
   function claimHost(done: (ok: boolean) => void) {

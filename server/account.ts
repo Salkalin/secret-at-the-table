@@ -18,7 +18,9 @@ const publicUser = (u: any) => ({
 });
 
 export async function accountRoutes(app: FastifyInstance) {
-  app.post('/api/register', async (req, reply) => {
+  app.post('/api/register', {
+    config: { rateLimit: { max: 5, timeWindow: '1 minute' } }
+  }, async (req, reply) => {
     const b = (req.body as any) || {};
     const email = normEmail(b.email);
     const firstName = normName(b.firstName);
@@ -45,7 +47,9 @@ export async function accountRoutes(app: FastifyInstance) {
     return publicUser(u);
   });
 
-  app.post('/api/login', async (req, reply) => {
+  app.post('/api/login', {
+    config: { rateLimit: { max: 10, timeWindow: '1 minute' } }
+  }, async (req, reply) => {
     const b = (req.body as any) || {};
     const email = normEmail(b.email);
     const password = typeof b.password === 'string' ? b.password : '';

@@ -8,6 +8,32 @@ const sessions = new Map<string, E.GameState>();
 const clueTimers = new Map<string, NodeJS.Timeout>();
 const votingTimers = new Map<string, NodeJS.Timeout>();
 
+const VOTING_SECONDS = 60;
+const SESSION_TTL_MS =
+  Math.max(1, Number(process.env.SESSION_TTL_HOURS || 24)) * 60 * 60 * 1000;
+const LOG_RETENTION_DAYS = Math.max(
+  0,
+  Number(process.env.GAME_LOG_RETENTION_DAYS || 0)
+);
+
+let sweeperStarted = false;
+let lastLogCleanup = 0;
+
+const touch = (s: E.GameState) => {
+  s.lastActivityAt = Date.now();
+};
+
+async function loadSession(code: string): Promise<E.GameState | null> {
+  const cached = sessions.get(code);
+  if (cached) return cached;
+  const dbS = await prisma.gameSession.findUnique({ where: { code } });
+  if (!dbS?.state) return null;
+  const s = dbS.state as unknown as E.GameState;
+  s.lastActivityAt = s.lastActivityAt || Date.now();
+  sessions.set(code, s);
+  return s;
+}
+
 // ============================================================
 // HOST ACCESS
 // ============================================================
@@ -91,6 +117,7 @@ function broadcastState(io: Server, code: string, ns: E.GameState) {
 }
 
 async function persistState(code: string, ns: E.GameState) {
+  touch(ns);
   try {
     if (ns.phase === 'end') {
       await prisma.gameSession.update({
@@ -108,89 +135,196 @@ async function persistState(code: string, ns: E.GameState) {
   }
 }
 
+async function dbSessionId(code: string): Promise<string | null> {
+  const dbS = await prisma.gameSession.findUnique({
+    where: { code },
+    select: { id: true }
+  });
+  return dbS?.id ?? null;
+}
+
+async function autoAdvanceDiscussion(io: Server, code: string) {
+  const s = await loadSession(code);
+  if (!s || s.phase !== 'discussion') return;
+  const ns = E.nextPhase(s);
+  sessions.set(code, ns);
+  stopClueTimer(code);
+  stopVotingTimer(code);
+  if (ns.phase === 'voting' && !ns.isDemo) startVotingTimer(io, code);
+
+  const sessionId = await dbSessionId(code);
+  if (sessionId) {
+    await log({
+      sessionId,
+      code,
+      event: 'discussion:auto-advance',
+      actor: 'timer',
+      payload: {
+        round: s.round,
+        durationSec: s.roundDurationSec,
+        teamsVoted: s.teams.filter(t => t.vote).length
+      }
+    });
+  }
+
+  await persistState(code, ns);
+  broadcastState(io, code, ns);
+}
+
 function startClueTimer(io: Server, code: string) {
   stopClueTimer(code);
   const s0 = sessions.get(code);
   if (!s0 || s0.phase !== 'discussion') return;
 
   const timer = setInterval(async () => {
-    const s = sessions.get(code);
-    if (!s || s.phase !== 'discussion' || !s.roundStartedAt) {
-      stopClueTimer(code);
-      return;
-    }
-    if (s.roundPausedAt) return;
-    const elapsed = Math.floor(
-      (Date.now() - s.roundStartedAt - (s.roundPausedTotalMs || 0)) / 1000
-    );
-    const sc = E.scenarioOf(s);
-    const roundClues = sc.clues
-      .map((c, i) => ({ c, i }))
-      .filter(x => x.c.round === s.round)
-      .map(x => x.i);
+    try {
+      const s = await loadSession(code);
+      if (!s || s.phase !== 'discussion' || !s.roundStartedAt) {
+        stopClueTimer(code);
+        return;
+      }
+      if (s.roundPausedAt) return;
+      const elapsed = Math.floor(
+        (Date.now() - s.roundStartedAt - (s.roundPausedTotalMs || 0)) / 1000
+      );
+      const sc = E.scenarioOf(s);
+      const roundClues = sc.clues
+        .map((c, i) => ({ c, i }))
+        .filter(x => x.c.round === s.round)
+        .map(x => x.i);
 
-    const times = s.isCustom
-      ? E.clueTimesForRound(roundClues.length, s.roundDurationSec)
-      : E.CLUE_TIMES_SEC;
-    const shouldReveal = roundClues.filter((_, idx) => elapsed >= (times[idx] || 9999));
-    let changed = false;
-    let ns = s;
-    for (const clueIdx of shouldReveal) {
-      if (!ns.revealedClues.includes(clueIdx)) {
-        ns = E.revealClue(ns, clueIdx);
-        changed = true;
+      const times = s.isCustom
+        ? E.clueTimesForRound(roundClues.length, s.roundDurationSec)
+        : E.CLUE_TIMES_SEC;
+      const shouldReveal = roundClues.filter((_, idx) => elapsed >= (times[idx] || 9999));
+      let changed = false;
+      let ns = s;
+      for (const clueIdx of shouldReveal) {
+        if (!ns.revealedClues.includes(clueIdx)) {
+          ns = E.revealClue(ns, clueIdx);
+          changed = true;
+        }
       }
-    }
-    if (changed) {
-      const dbS = await prisma.gameSession.findUnique({ where: { code } });
-      if (dbS) {
-        await log({
-          sessionId: dbS.id, code, event: 'clue:auto-reveal', actor: 'timer',
-          payload: {
-            round: ns.round,
-            elapsedSec: elapsed,
-            totalRevealed: ns.revealedClues.length,
-            newRevealed: ns.revealedClues.filter((i: number) => !s.revealedClues.includes(i))
-          }
-        });
+      if (changed) {
+        const sessionId = await dbSessionId(code);
+        if (sessionId) {
+          await log({
+            sessionId, code, event: 'clue:auto-reveal', actor: 'timer',
+            payload: {
+              round: ns.round,
+              elapsedSec: elapsed,
+              totalRevealed: ns.revealedClues.length,
+              newRevealed: ns.revealedClues.filter((i: number) => !s.revealedClues.includes(i))
+            }
+          });
+        }
+        sessions.set(code, ns);
+        await persistState(code, ns);
+        broadcastState(io, code, ns);
       }
-      sessions.set(code, ns);
-      await persistState(code, ns);
-      broadcastState(io, code, ns);
+
+      // Обсуждение закончилось — переводим в голосование автоматически.
+      if (elapsed >= s.roundDurationSec) {
+        stopClueTimer(code);
+        await autoAdvanceDiscussion(io, code);
+      }
+    } catch (e) {
+      console.error('[timer] discussion tick failed', e);
     }
-  }, 3000);
+  }, 1000);
 
   clueTimers.set(code, timer);
 }
 
 function startVotingTimer(io: Server, code: string) {
   stopVotingTimer(code);
+  const s0 = sessions.get(code);
+  if (!s0 || s0.phase !== 'voting' || s0.isDemo) return;
+  const elapsed = s0.votingStartedAt ? Date.now() - s0.votingStartedAt : 0;
+  const delay = Math.max(0, VOTING_SECONDS * 1000 - elapsed);
+
   const t = setTimeout(async () => {
-    const s = sessions.get(code);
-    if (!s || s.phase !== 'voting') return;
-    if (s.isDemo) return;
+    try {
+      const s = await loadSession(code);
+      if (!s || s.phase !== 'voting' || s.isDemo) return;
 
-    const ns = E.nextPhase(s);
-    sessions.set(code, ns);
-    stopClueTimer(code);
-    if (ns.phase === 'discussion') startClueTimer(io, code);
+      const ns = E.nextPhase(s);
+      sessions.set(code, ns);
+      stopClueTimer(code);
+      if (ns.phase === 'discussion') startClueTimer(io, code);
 
-    const dbS = await prisma.gameSession.findUnique({ where: { code } });
-    if (dbS) {
-      await log({
-        sessionId: dbS.id,
-        code,
-        event: 'voting:auto-advance',
-        actor: 'timer',
-        payload: { round: s.round, teamsVoted: s.teams.filter(t => t.vote).length }
-      });
+      const sessionId = await dbSessionId(code);
+      if (sessionId) {
+        await log({
+          sessionId,
+          code,
+          event: 'voting:auto-advance',
+          actor: 'timer',
+          payload: { round: s.round, teamsVoted: s.teams.filter(t => t.vote).length }
+        });
+      }
+
+      await persistState(code, ns);
+      broadcastState(io, code, ns);
+    } catch (e) {
+      console.error('[timer] voting tick failed', e);
     }
-
-    await persistState(code, ns);
-    broadcastState(io, code, ns);
-  }, 60_000);
+  }, delay);
 
   votingTimers.set(code, t);
+}
+
+/** Восстанавливает таймеры после рестарта/переподключения. */
+function ensureSessionRuntime(io: Server, code: string) {
+  const s = sessions.get(code);
+  if (!s) return;
+  touch(s);
+  if (s.phase === 'discussion' && s.roundStartedAt) {
+    startClueTimer(io, code);
+  } else if (s.phase === 'voting' && s.votingStartedAt && !s.isDemo) {
+    startVotingTimer(io, code);
+  }
+}
+
+/** Убирает из памяти брошенные сессии и закрывает их в БД. */
+function startSessionSweeper() {
+  if (sweeperStarted) return;
+  sweeperStarted = true;
+  const timer = setInterval(async () => {
+    const now = Date.now();
+    for (const [code, s] of sessions) {
+      const last = s.lastActivityAt || 0;
+      if (now - last < SESSION_TTL_MS) continue;
+      stopClueTimer(code);
+      stopVotingTimer(code);
+      sessions.delete(code);
+      try {
+        await prisma.gameSession.updateMany({
+          where: { code, status: { in: ['lobby', 'playing'] } },
+          data: { status: 'closed', endedAt: new Date() }
+        });
+      } catch (e) {
+        console.error('[sessions] close failed', code, e);
+      }
+    }
+
+    // Ретенция логов: удаляем только если явно включена через env.
+    if (LOG_RETENTION_DAYS > 0 && now - lastLogCleanup > 24 * 60 * 60 * 1000) {
+      lastLogCleanup = now;
+      try {
+        await prisma.gameLog.deleteMany({
+          where: {
+            createdAt: {
+              lt: new Date(now - LOG_RETENTION_DAYS * 24 * 60 * 60 * 1000)
+            }
+          }
+        });
+      } catch (e) {
+        console.error('[logs] retention cleanup failed', e);
+      }
+    }
+  }, 5 * 60 * 1000);
+  timer.unref?.();
 }
 
 // ============================================================
@@ -198,8 +332,26 @@ function startVotingTimer(io: Server, code: string) {
 // ============================================================
 
 export function attachSocket(io: Server) {
+  startSessionSweeper();
   io.on('connection', socket => {
     console.log('[socket] connected', socket.id);
+
+    // Ограничиваем поток служебных событий от одного сокета.
+    socket.use((packet, next) => {
+      const now = Date.now();
+      const w = (socket.data.rlWindow as any) || { start: now, count: 0 };
+      if (now - w.start > 10_000) {
+        w.start = now;
+        w.count = 0;
+      }
+      w.count += 1;
+      socket.data.rlWindow = w;
+      if (w.count > 150) {
+        socket.emit('server:error', { error: 'rate_limit' });
+        return;
+      }
+      next();
+    });
 
     // ============================================================
     // SCREEN
@@ -209,15 +361,9 @@ export function attachSocket(io: Server) {
       { code, hostKey }: { code: string; hostKey?: string },
       cb?: any
     ) => {
-      let s = sessions.get(code);
-      if (!s) {
-        const dbS0 = await prisma.gameSession.findUnique({ where: { code } });
-        if (dbS0 && dbS0.state) {
-          s = dbS0.state as unknown as E.GameState;
-          sessions.set(code, s);
-        }
-      }
+      const s = await loadSession(code);
       if (!s) return cb?.({ error: 'not_found' });
+      ensureSessionRuntime(io, code);
 
       const isHost = hasHostKey(s, hostKey);
       if (isHost) {
@@ -264,14 +410,7 @@ export function attachSocket(io: Server) {
       { code, hostKey }: { code: string; hostKey?: string },
       cb?: any
     ) => {
-      let s = sessions.get(code);
-      if (!s) {
-        const dbS0 = await prisma.gameSession.findUnique({ where: { code } });
-        if (dbS0 && dbS0.state) {
-          s = dbS0.state as unknown as E.GameState;
-          sessions.set(code, s);
-        }
-      }
+      const s = await loadSession(code);
       if (!s) return cb?.({ error: 'not_found' });
       if (!hasHostKey(s, hostKey)) return cb?.({ error: 'forbidden' });
       if (!s.isCustom) return cb?.({ error: 'not_custom' });
@@ -302,16 +441,10 @@ export function attachSocket(io: Server) {
     });
 
     socket.on('session:watch', async ({ code }: { code: string }, cb?: any) => {
-      let s = sessions.get(code);
-      if (!s) {
-        const dbS0 = await prisma.gameSession.findUnique({ where: { code } });
-        if (dbS0 && dbS0.state) {
-          s = dbS0.state as unknown as E.GameState;
-          sessions.set(code, s);
-        }
-      }
+      const s = await loadSession(code);
       if (!s) return cb?.({ error: 'not_found' });
       socket.join(`watch:${code}`);
+      ensureSessionRuntime(io, code);
 
       cb?.({ state: E.publicState(s, { revealSolution: false }) });
     });
@@ -329,15 +462,9 @@ export function attachSocket(io: Server) {
     }, cb?: any) => {
       const { code, wantCaptain, reconnectTeamId } = payload;
       const nickname = String(payload.nickname || '').trim().slice(0, 32);
-      let s = sessions.get(code);
-      if (!s) {
-        const dbS0 = await prisma.gameSession.findUnique({ where: { code } });
-        if (dbS0 && dbS0.state) {
-          s = dbS0.state as unknown as E.GameState;
-          sessions.set(code, s);
-        }
-      }
+      const s = await loadSession(code);
       if (!s) return cb?.({ error: 'not_found' });
+      ensureSessionRuntime(io, code);
       if (!nickname) return cb?.({ error: 'no_name' });
 
       let teamId: string | null = null;
@@ -364,6 +491,7 @@ export function attachSocket(io: Server) {
             });
           }
 
+          await persistState(code, s);
           broadcastState(io, code, s);
           const role = playerRole(s, teamId);
           if (s.phase === 'reveal') socket.emit('role', role);
@@ -498,6 +626,7 @@ export function attachSocket(io: Server) {
       }
 
       const pub = E.publicState(s, { revealSolution: false });
+      await persistState(code, s);
       broadcastState(io, code, s);
       const role = playerRole(s, teamId);
       if (s.phase === 'reveal') socket.emit('role', role);
@@ -509,7 +638,7 @@ export function attachSocket(io: Server) {
     // ============================================================
 
     socket.on('host:advance', async ({ code }: { code: string }, cb?: any) => {
-      const s = sessions.get(code);
+      const s = await loadSession(code);
       if (!s) return cb?.({ error: 'not_found' });
       if (!hasHostAccess(socket, code)) return cb?.({ error: 'forbidden' });
       if (
@@ -528,7 +657,6 @@ export function attachSocket(io: Server) {
 
       if (ns.phase === 'discussion') startClueTimer(io, code);
       if (ns.phase === 'voting' && !ns.isDemo) startVotingTimer(io, code);
-      if (ns.phase === 'story' && fromPhase === 'reveal') startClueTimer(io, code);
 
       const dbS = await prisma.gameSession.findUnique({ where: { code } });
       if (dbS) {
@@ -556,7 +684,7 @@ export function attachSocket(io: Server) {
     });
 
     socket.on('host:prev', async ({ code }: { code: string }, cb?: any) => {
-      const s = sessions.get(code);
+      const s = await loadSession(code);
       if (!s) return cb?.({ error: 'not_found' });
       if (!hasHostAccess(socket, code)) return cb?.({ error: 'forbidden' });
       const ns = E.prevPhase(s);
@@ -582,7 +710,7 @@ export function attachSocket(io: Server) {
     });
 
     socket.on('host:reset', async ({ code }: { code: string }, cb?: any) => {
-      const s = sessions.get(code);
+      const s = await loadSession(code);
       if (!s) return cb?.({ error: 'not_found' });
       if (!hasHostAccess(socket, code)) return cb?.({ error: 'forbidden' });
       const ns = E.resetSession(s);
@@ -605,13 +733,11 @@ export function attachSocket(io: Server) {
 
       await persistState(code, ns);
       broadcastState(io, code, ns);
-      io.to(`play:${code}`).emit('session:kill');
-      io.in(`play:${code}`).disconnectSockets(true);
       cb?.({ state: E.publicState(ns, { revealSolution: false, isHost: true }) });
     });
 
     socket.on('host:toggle-pause', async ({ code }: { code: string }, cb?: any) => {
-      const s = sessions.get(code);
+      const s = await loadSession(code);
       if (!s || s.phase !== 'discussion') return cb?.({ error: 'not_discussion' });
       if (!hasHostAccess(socket, code)) return cb?.({ error: 'forbidden' });
       const ns: any = { ...s };
@@ -655,7 +781,7 @@ export function attachSocket(io: Server) {
       },
       cb?: any
     ) => {
-      const s = sessions.get(code);
+      const s = await loadSession(code);
       if (!s || !s.isCustom) return cb?.({ error: 'not_custom' });
       if (!hasHostAccess(socket, code)) return cb?.({ error: 'forbidden' });
       if (s.phase !== 'discussion' && s.phase !== 'story' && s.phase !== 'reveal') {
@@ -691,7 +817,7 @@ export function attachSocket(io: Server) {
     });
 
     socket.on('host:close', async ({ code }: { code: string }, cb?: any) => {
-      const s = sessions.get(code);
+      const s = await loadSession(code);
       if (!s) return cb?.({ error: 'not_found' });
       if (!hasHostAccess(socket, code)) return cb?.({ error: 'forbidden' });
       stopClueTimer(code);
@@ -713,6 +839,10 @@ export function attachSocket(io: Server) {
             endedAt: new Date().toISOString()
           }
         });
+        await prisma.gameSession.update({
+          where: { code },
+          data: { status: 'closed', endedAt: new Date(), state: s as any }
+        });
       }
 
       io.to(`play:${code}`).emit('session:kill');
@@ -724,8 +854,11 @@ export function attachSocket(io: Server) {
     // TEAM: VOTE / CAPTAIN / LEAVE
     // ============================================================
 
-    socket.on('team:vote', ({ code, suspectId }: { code: string; suspectId: string }, cb?: any) => {
-      const s = sessions.get(code);
+    socket.on('team:vote', async (
+      { code, suspectId }: { code: string; suspectId: string },
+      cb?: any
+    ) => {
+      const s = await loadSession(code);
       if (!s || s.phase !== 'voting') return cb?.({ error: 'not_voting' });
       const { teamId, nickname } = (socket.data as any) || {};
       if (!teamId) return cb?.({ error: 'no_team' });
@@ -733,15 +866,21 @@ export function attachSocket(io: Server) {
       if (!team) return cb?.({ error: 'no_team' });
       if ((s.eliminatedTeamIds || []).includes(teamId)) return cb?.({ error: 'eliminated' });
       if (!s.isCustom && !(socket.data as any).isCaptain) return cb?.({ error: 'not_captain' });
+      if (
+        typeof suspectId !== 'string' ||
+        !E.scenarioOf(s).suspects.some(x => x.id === suspectId)
+      ) {
+        return cb?.({ error: 'bad_suspect' });
+      }
       team.vote = suspectId;
 
       const roundStartMs = s.roundStartedAt || 0;
       const timeToVoteSec = roundStartMs ? Math.round((Date.now() - roundStartMs) / 1000) : null;
 
-      prisma.gameSession.findUnique({ where: { code } }).then(dbS => {
-        if (!dbS) return;
-        log({
-          sessionId: dbS.id, code, event: 'vote', actor: nickname ?? teamId,
+      const sessionId = await dbSessionId(code);
+      if (sessionId) {
+        await log({
+          sessionId, code, event: 'vote', actor: nickname ?? teamId,
           payload: {
             teamId, teamName: team.name, suspectId, round: s.round,
             timeToVoteSec,
@@ -749,11 +888,10 @@ export function attachSocket(io: Server) {
             teamsTotal: s.teams.length
           }
         });
-      });
+      }
 
-      const pub = E.publicState(s, { revealSolution: false });
-      io.to(`screen:${code}`).emit('state', pub);
-      io.to(`play:${code}`).emit('state', pub);
+      await persistState(code, s);
+      broadcastState(io, code, s);
       cb?.({ ok: true });
     });
 
@@ -761,7 +899,7 @@ export function attachSocket(io: Server) {
       { code, newCaptainSocketId }: { code: string; newCaptainSocketId: string },
       cb?: any
     ) => {
-      const s = sessions.get(code);
+      const s = await loadSession(code);
       if (!s) return cb?.({ error: 'not_found' });
       if (s.phase !== 'lobby' && s.phase !== 'build') return cb?.({ error: 'game_started' });
 
@@ -806,7 +944,7 @@ export function attachSocket(io: Server) {
     });
 
     socket.on('team:leave', async ({ code }: { code: string }, cb?: any) => {
-      const s = sessions.get(code);
+      const s = await loadSession(code);
       if (!s) return cb?.({ error: 'not_found' });
       if (s.phase !== 'lobby' && s.phase !== 'build') return cb?.({ error: 'game_started' });
 
@@ -851,7 +989,7 @@ export function attachSocket(io: Server) {
       { code, setup }: { code: string; setup: E.CustomSetup },
       cb?: any
     ) => {
-      const s = sessions.get(code);
+      const s = await loadSession(code);
       if (!s || !s.isCustom || s.phase !== 'lobby') return cb?.({ error: 'not_custom_lobby' });
       if (!hasHostAccess(socket, code)) return cb?.({ error: 'forbidden' });
 
@@ -885,7 +1023,7 @@ export function attachSocket(io: Server) {
       },
       cb?: any
     ) => {
-      const s = sessions.get(code);
+      const s = await loadSession(code);
       if (!s || !s.isCustom || s.phase !== 'lobby') return cb?.({ error: 'not_custom_lobby' });
       if (!hasHostAccess(socket, code)) return cb?.({ error: 'forbidden' });
 
@@ -913,7 +1051,7 @@ export function attachSocket(io: Server) {
       { code, card }: { code: string; card: Partial<E.CustomPlayerCard> },
       cb?: any
     ) => {
-      const s = sessions.get(code);
+      const s = await loadSession(code);
       if (!s || !s.isCustom || s.phase !== 'build') return cb?.({ error: 'not_build' });
 
       const { teamId, nickname } = (socket.data as any) || {};
@@ -959,7 +1097,7 @@ export function attachSocket(io: Server) {
       { code, name, patch }: { code: string; name: string; patch: Partial<E.CustomPlayerCard> },
       cb?: any
     ) => {
-      const s = sessions.get(code);
+      const s = await loadSession(code);
       if (!s || !s.isCustom || s.phase !== 'build') return cb?.({ error: 'not_build' });
       if (!hasHostAccess(socket, code)) return cb?.({ error: 'forbidden' });
 
@@ -982,7 +1120,7 @@ export function attachSocket(io: Server) {
     });
 
     socket.on('custom:start', async ({ code }: { code: string }, cb?: any) => {
-      const s = sessions.get(code);
+      const s = await loadSession(code);
       if (!s || !s.isCustom || s.phase !== 'build') return cb?.({ error: 'not_build' });
       if (!hasHostAccess(socket, code)) return cb?.({ error: 'forbidden' });
       if (!s.customSetup) return cb?.({ error: 'no_setup' });
@@ -1016,14 +1154,36 @@ export function attachSocket(io: Server) {
     // ============================================================
 
     socket.on('client:trace', async (payload: { code: string; event: string; data?: any }) => {
-      const { code, event, data } = payload;
+      const { code, event, data } = payload || ({} as any);
+      if (typeof code !== 'string' || typeof event !== 'string') return;
+      // Защита от спама логами: не больше 60 trace-событий в минуту
+      // и не больше 4 КБ полезной нагрузки на событие.
+      const now = Date.now();
+      const w = (socket.data.traceWindow as any) || { start: now, count: 0 };
+      if (now - w.start > 60_000) {
+        w.start = now;
+        w.count = 0;
+      }
+      w.count += 1;
+      socket.data.traceWindow = w;
+      if (w.count > 60) return;
+      const safeEvent = event.slice(0, 64);
+      let safeData: any = {};
+      try {
+        const raw = JSON.stringify(data ?? {});
+        if (raw.length > 4096) return;
+        safeData = JSON.parse(raw);
+      } catch {
+        return;
+      }
+
       const dbS = await prisma.gameSession.findUnique({ where: { code } });
       if (!dbS) return;
       const { nickname, teamId, isCaptain } = (socket.data as any) || {};
       await log({
-        sessionId: dbS.id, code, event: 'client:' + event,
+        sessionId: dbS.id, code, event: 'client:' + safeEvent,
         actor: nickname ?? socket.id,
-        payload: { ...(data || {}), teamId, isCaptain, socketId: socket.id }
+        payload: { ...(safeData || {}), teamId, isCaptain, socketId: socket.id }
       });
     });
 

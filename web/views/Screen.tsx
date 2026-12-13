@@ -1172,7 +1172,6 @@ export default function Screen() {
   const sock = useRef(getSocket());
   const audio = useAudio();
   const [bgUrl, setBgUrl] = useState<string>('');
-  const joinedRef = useRef(false);
   const [injectOpen, setInjectOpen] = useState(false);
   const [masterHidden, setMasterHidden] = useState(false);
   // Ключ ведущего лежит во фрагменте URL (#k=...), поэтому не попадает
@@ -1218,8 +1217,7 @@ export default function Screen() {
 
   useEffect(() => {
     const s = sock.current;
-    if (!joinedRef.current) {
-      joinedRef.current = true;
+    const join = () => {
       s.emit(
         'screen:join',
         { code, hostKey: hostKey.current },
@@ -1228,14 +1226,18 @@ export default function Screen() {
           if (typeof res?.isHost === 'boolean') setIsHost(res.isHost);
           if (res?.error) {
             trace('screen_join_failed', { error: res.error });
-            alert('Сессия не найдена');
           }
         }
       );
-    }
+    };
+    join();
+    // После обрыва сети Socket.IO переподключается, но комнаты теряются.
+    // Повторный join возвращает экран в комнату и восстанавливает таймеры.
+    s.on('connect', join);
     const onState = (st: any) => setState(st);
     s.on('state', onState);
     return () => {
+      s.off('connect', join);
       s.off('state', onState);
     };
   }, [code]);
