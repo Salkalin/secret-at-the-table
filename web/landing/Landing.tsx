@@ -2,6 +2,7 @@ import { lazy, Suspense, useEffect, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import AuthModal, { type AuthMode } from './AuthModal';
 import ProfileMenu from './ProfileMenu';
+import PartnerForm from './PartnerForm';
 import { useAccount, type Me } from '../account';
 
 const ThreeScene = lazy(() => import('./ThreeScene'));
@@ -226,14 +227,25 @@ export default function Landing() {
                 Обсуждайте улики вместе. Когда будете уверены — выдвигайте обвинение.
                 Ошибётесь, и убийца уйдёт безнаказанным.
               </p>
-              <button
-                onClick={openCase}
-                className="px-7 py-4 rounded-xl bg-lnd-amber text-[#1a0f0a] font-bold text-[15px] inline-flex items-center gap-3 hover:-translate-y-0.5 hover:bg-[#ffb85a] transition shadow-[0_10px_40px_-12px_rgba(242,165,65,0.7)]"
-              >
-                Открыть дело <i className="fa-solid fa-arrow-right" />
-              </button>
+              <div className="flex items-center gap-5 flex-wrap">
+                <a
+                  href="#l-biz"
+                  className="text-[13.5px] text-lnd-muted hover:text-lnd-amber transition inline-flex items-center gap-2"
+                >
+                  <i className="fa-solid fa-store text-[12px]" />
+                  Ресторанам и барам
+                </a>
+                <button
+                  onClick={openCase}
+                  className="px-7 py-4 rounded-xl bg-lnd-amber text-[#1a0f0a] font-bold text-[15px] inline-flex items-center gap-3 hover:-translate-y-0.5 hover:bg-[#ffb85a] transition shadow-[0_10px_40px_-12px_rgba(242,165,65,0.7)]"
+                >
+                  Открыть дело <i className="fa-solid fa-arrow-right" />
+                </button>
+              </div>
             </div>
           </section>
+
+          <PartnerForm />
         </div>
       </div>
 

@@ -76,17 +76,30 @@ const DEFAULT_SETUP: CustomSetup = {
 function CustomBuilderScreen({
   state,
   code,
+  joinUrl,
   sock,
   advance,
   busy
 }: {
   state: any;
   code: string;
+  joinUrl: string;
   sock: any;
   advance: () => void;
   busy: boolean;
 }) {
   const isBuild = state.phase === 'build';
+  const [copied, setCopied] = useState(false);
+
+  async function copyJoinLink() {
+    try {
+      await navigator.clipboard.writeText(joinUrl);
+      setCopied(true);
+      setTimeout(() => setCopied(false), 1500);
+    } catch {
+      window.prompt('Ссылка для игроков:', joinUrl);
+    }
+  }
 
   const [setup, setSetup] = useState<CustomSetup>(() => ({
     ...DEFAULT_SETUP,
@@ -193,6 +206,13 @@ function CustomBuilderScreen({
             </div>
             <div id="qr-container-build" className="mx-auto bg-white p-2 rounded-lg w-fit mb-3" />
             <div className="font-serif text-2xl text-accent tracking-[.2em] mb-2">{code}</div>
+            <button
+              onClick={copyJoinLink}
+              className="text-[11px] px-3 py-1.5 rounded-lg border border-line bg-panel hover:bg-panel2 inline-flex items-center gap-1.5 mb-3"
+            >
+              <i className={`fa-solid ${copied ? 'fa-check text-green-400' : 'fa-link'}`} />
+              {copied ? 'Скопировано' : 'Ссылка для игроков'}
+            </button>
             <p className="text-[12px] text-muted leading-snug m-0">
               Наведите камеру на QR и выберите «Я участник»
             </p>
@@ -395,7 +415,14 @@ function CustomBuilderScreen({
             style={{ background: 'linear-gradient(180deg, rgba(30,19,15,.9), rgba(16,10,8,.92))' }}
           >
             <div className="text-[11px] uppercase tracking-wider text-muted mb-3">Код сессии</div>
-            <div className="font-serif text-3xl text-accent tracking-[.2em] mb-4">{code}</div>
+            <div className="font-serif text-3xl text-accent tracking-[.2em] mb-3">{code}</div>
+            <button
+              onClick={copyJoinLink}
+              className="text-[11px] px-3 py-1.5 rounded-lg border border-line bg-panel hover:bg-panel2 inline-flex items-center gap-1.5 mb-3"
+            >
+              <i className={`fa-solid ${copied ? 'fa-check text-green-400' : 'fa-link'}`} />
+              {copied ? 'Скопировано' : 'Ссылка для игроков'}
+            </button>
             <div id="qr-container" className="mx-auto bg-white p-2 rounded-lg w-fit mb-4" />
             <p className="text-[12px] text-muted leading-snug">
               Гости сканируют QR → вводят имя → заполняют карточку.
@@ -1333,12 +1360,17 @@ export default function Screen() {
     revealedClueIndices
   } = state;
 
+  const joinUrl = `${location.origin}/play/${code}${
+    state.joinKey ? `?j=${encodeURIComponent(state.joinKey)}` : ''
+  }`;
+
   // ===== CUSTOM: конструктор =====
   if (state.isCustom && (phase === 'lobby' || phase === 'build')) {
     return (
       <CustomBuilderScreen
         state={state}
         code={code!}
+        joinUrl={joinUrl}
         sock={sock.current}
         advance={advance}
         busy={busy}
@@ -1435,6 +1467,7 @@ export default function Screen() {
             code={code}
             qr={qr}
             teams={teams}
+            joinUrl={joinUrl}
             advance={advance}
             goBack={goBack}
             busy={busy}
@@ -1739,12 +1772,23 @@ function Header({
 // LOBBY
 // ============================================================
 
-function Lobby({ code, qr, teams, advance, goBack, busy, sock, trace }: any) {
+function Lobby({ code, qr, teams, joinUrl, advance, goBack, busy, sock, trace }: any) {
   const [now, setNow] = useState(Date.now());
+  const [copied, setCopied] = useState(false);
   useEffect(() => {
     const t = setInterval(() => setNow(Date.now()), 1000);
     return () => clearInterval(t);
   }, []);
+
+  async function copyJoinLink() {
+    try {
+      await navigator.clipboard.writeText(joinUrl);
+      setCopied(true);
+      setTimeout(() => setCopied(false), 1500);
+    } catch {
+      window.prompt('Ссылка для игроков:', joinUrl);
+    }
+  }
 
   return (
     <div className="grid md:grid-cols-2 gap-10 lg:gap-16 items-start mt-4">
@@ -1764,9 +1808,16 @@ function Lobby({ code, qr, teams, advance, goBack, busy, sock, trace }: any) {
           {qr && <img src={qr} alt="QR" className="block w-full aspect-square rounded" />}
         </div>
 
-        <div className="font-mono text-xl text-text mb-6 flex items-baseline gap-3">
+        <div className="font-mono text-xl text-text mb-3 flex items-baseline gap-3">
           Код: <b className="text-accent tracking-widest font-medium">{code}</b>
         </div>
+        <button
+          onClick={copyJoinLink}
+          className="mb-6 px-4 py-2 rounded-lg border border-line bg-panel hover:bg-panel2 text-sm inline-flex items-center gap-2"
+        >
+          <i className={`fa-solid ${copied ? 'fa-check text-green-400' : 'fa-link'}`} />
+          {copied ? 'Ссылка скопирована' : 'Скопировать ссылку для игроков'}
+        </button>
 
         <ul className="space-y-2.5 mb-8 list-none p-0">
           <li className="flex gap-3 text-[13.5px] text-[#cdbca8] leading-snug">
