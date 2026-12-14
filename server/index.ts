@@ -36,9 +36,28 @@ async function bootstrap() {
     bodyLimit: 1024 * 1024
   });
 
+  app.setErrorHandler((err, req, reply) => {
+    req.log.error(err);
+    if (reply.sent) return;
+    const status = (err as any).statusCode;
+    const code = status && status >= 400 && status < 500 ? status : 500;
+    reply.code(code).send({ error: code === 500 ? 'internal_error' : 'bad_request' });
+  });
+
+  const corsOrigins = (process.env.CORS_ORIGINS || '')
+    .split(',')
+    .map(v => v.trim())
+    .filter(Boolean);
+
   const io = new Server(app.server, {
     path: '/socket.io/',
-    cors: { origin: true, credentials: true },
+    cors: {
+      origin:
+        corsOrigins.length > 0
+          ? corsOrigins
+          : process.env.NODE_ENV !== 'production',
+      credentials: true
+    },
     transports: ['polling', 'websocket']
   });
 
@@ -76,6 +95,10 @@ async function bootstrap() {
   await app.listen({ port: PORT, host: '0.0.0.0' });
   console.log('▶ http://0.0.0.0:' + PORT);
 }
+
+process.on('unhandledRejection', reason => {
+  console.error('[process] unhandled rejection', reason);
+});
 
 bootstrap().catch(e => {
   console.error(e);

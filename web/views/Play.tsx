@@ -862,6 +862,12 @@ export default function Play() {
   const [joined, setJoined] = useState(false);
   const [isCaptain, setIsCaptain] = useState(false);
   const [teamId, setTeamId] = useState<string | null>(null);
+  const [playerToken, setPlayerToken] = useState<string | undefined>(() =>
+    code ? localStorage.getItem(`player_token_${code}`) || undefined : undefined
+  );
+  const joinKey = useRef(
+    new URLSearchParams(location.search).get('j') || undefined
+  );
   const [err, setErr] = useState('');
   const sock = useRef(getSocket());
   const didReconnect = useRef(false);
@@ -927,6 +933,10 @@ export default function Play() {
     if (typeof res?.isKiller === 'boolean') {
       setMyRole({ suspectId: res.suspectId ?? null, isKiller: res.isKiller });
     }
+    if (typeof res?.playerToken === 'string') {
+      setPlayerToken(res.playerToken);
+      if (code) localStorage.setItem(`player_token_${code}`, res.playerToken);
+    }
   };
 
   useEffect(() => {
@@ -982,7 +992,7 @@ export default function Play() {
     const t = setTimeout(() => {
       sock.current.emit(
         'player:join',
-        { code, nickname: savedName, wantCaptain: false, reconnectTeamId: savedTeam },
+        { code, nickname: savedName, wantCaptain: false, reconnectTeamId: savedTeam, joinKey: joinKey.current, playerToken },
         (res: any) => {
           if (res?.error) {
             trace('auto_reconnect_failed', { error: res.error });
@@ -1013,7 +1023,7 @@ export default function Play() {
       if (!name || !team) return;
       s.emit(
         'player:join',
-        { code, nickname: name, wantCaptain: false, reconnectTeamId: team },
+        { code, nickname: name, wantCaptain: false, reconnectTeamId: team, joinKey: joinKey.current, playerToken },
         (res: any) => {
           if (res?.error) return;
           setState(res.state);
@@ -1027,7 +1037,7 @@ export default function Play() {
     return () => {
       s.off('connect', rejoin);
     };
-  }, [code, joined, teamId, nickname]);
+  }, [code, joined, teamId, nickname, playerToken]);
 
   // Занять роль ведущего с телефона: атомарный host:claim на сервере.
   // Второй конкурент получает already_claimed и остаётся участником.
@@ -1064,12 +1074,14 @@ export default function Play() {
 
       sock.current.emit(
         'player:join',
-        { code, nickname: v, wantCaptain: false },
+        { code, nickname: v, wantCaptain: false, joinKey: joinKey.current, playerToken },
         (res: any) => {
           joinedRef.current = false;
           if (res?.error) {
             const msg =
-              res.error === 'duplicate_name'
+              res.error === 'bad_join_key'
+                ? 'Ссылка устарела — отсканируйте QR-код заново'
+                : res.error === 'duplicate_name'
                 ? 'Игрок с таким именем уже за столом — выберите другое имя'
                 : res.error === 'game_started'
                 ? 'Игра уже началась'
@@ -1097,7 +1109,9 @@ export default function Play() {
           code,
           nickname: v,
           wantCaptain: false,
-          reconnectTeamId: localStorage.getItem(`team_${code}`) || undefined
+          reconnectTeamId: localStorage.getItem(`team_${code}`) || undefined,
+          joinKey: joinKey.current,
+          playerToken
         },
         (res: any) => {
           if (res?.error) {
@@ -1136,12 +1150,14 @@ export default function Play() {
 
     sock.current.emit(
       'player:join',
-      { code, nickname: v, wantCaptain: isDemoSession ? true : wantCaptain, reconnectTeamId },
+      { code, nickname: v, wantCaptain: isDemoSession ? true : wantCaptain, reconnectTeamId, joinKey: joinKey.current, playerToken },
       (res: any) => {
         joinedRef.current = false;
         if (res?.error) {
           const msg =
-            res.error === 'no_teams'
+            res.error === 'bad_join_key'
+              ? 'Ссылка устарела — отсканируйте QR-код заново'
+              : res.error === 'no_teams'
               ? 'Сначала создайте стол капитаном'
               : res.error === 'duplicate_name'
               ? 'Стол с таким названием уже существует — выберите другое имя'
@@ -1178,10 +1194,16 @@ export default function Play() {
       const v = nickname.trim();
       sock.current.emit(
         'player:join',
-        { code, nickname: v, wantCaptain: false, targetTeamId },
+        { code, nickname: v, wantCaptain: false, targetTeamId, joinKey: joinKey.current, playerToken },
         (res: any) => {
           if (res?.error) {
-            setErr(res.error === 'game_started' ? 'Игра уже началась' : res.error);
+            setErr(
+              res.error === 'bad_join_key'
+                ? 'Ссылка устарела — отсканируйте QR-код заново'
+                : res.error === 'game_started'
+                ? 'Игра уже началась'
+                : res.error
+            );
             return;
           }
           setJoined(true);

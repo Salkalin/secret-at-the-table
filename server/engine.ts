@@ -16,6 +16,8 @@ export type TeamPlayer = {
   socketId: string;
   nickname: string;
   joinedAt: number;
+  /** Секрет для восстановления личности игрока. Не попадает в publicState. */
+  token?: string;
 };
 
 export type TeamState = {
@@ -62,6 +64,10 @@ export type GameState = {
   scenarioData?: Scenario;
   /** Одноразовый ключ ведущего. Никогда не попадает в publicState. */
   hostKey?: string;
+  /** Ключ для входа в игру из QR. Не даёт открыть сессию перебором кода. */
+  joinKey?: string;
+  /** Версия формата state для будущих миграций. */
+  stateVersion?: number;
   phase: Phase;
   round: number;
   totalRounds: number;
@@ -124,6 +130,7 @@ export function createInitialState(
     code,
     scenarioId,
     isDemo,
+    stateVersion: 1,
     isCustom: opts?.isCustom,
     phase: 'lobby',
     round: 0,
@@ -148,7 +155,7 @@ export const scenarioOf = (s: GameState): Scenario =>
 
 export function generateCode(): string {
   const abc = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
-  return Array.from({ length: 4 }, () => abc[Math.floor(Math.random() * abc.length)]).join('');
+  return Array.from({ length: 6 }, () => abc[Math.floor(Math.random() * abc.length)]).join('');
 }
 
 // ============================================================
@@ -597,6 +604,7 @@ export function resetSession(s: GameState): GameState {
   });
   // Ключ ведущего должен пережить сброс, иначе экран потеряет управление.
   ns.hostKey = s.hostKey;
+  ns.joinKey = s.joinKey;
   // Для обычных сюжетов сохраняем клон сценария с админскими правками.
   if (!s.isCustom) ns.scenarioData = s.scenarioData;
   // Команды и капитаны остаются за столом — не заставляем всех
@@ -635,7 +643,7 @@ export function resetSession(s: GameState): GameState {
  */
 export function publicState(
   s: GameState,
-  opts: { revealSolution: boolean; isHost?: boolean }
+  opts: { revealSolution: boolean; isHost?: boolean; isScreen?: boolean }
 ) {
   const sc = scenarioOf(s);
   const chapterIndex =
@@ -678,7 +686,10 @@ export function publicState(
     isCustom: s.isCustom,
     round: s.round,
     totalRounds: s.totalRounds,
-    teams: s.teams,
+    teams: s.teams.map(t => ({
+      ...t,
+      players: (t.players || []).map(({ token, ...p }) => p)
+    })),
     roundStartedAt: s.roundStartedAt,
     roundDurationSec: s.roundDurationSec,
     roundPausedAt: s.roundPausedAt,
@@ -726,6 +737,9 @@ export function publicState(
   if (opts.isHost) {
     base.killerId = killerId;
     base.eliminationOrder = sc.eliminationOrder;
+  }
+  if (opts.isHost || opts.isScreen) {
+    base.joinKey = s.joinKey;
   }
 
   // Разгадка раскрывается только после окончания игры.

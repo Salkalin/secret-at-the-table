@@ -7,6 +7,7 @@ import { setSession, getSession } from './socket.js';
 import { SCENARIOS } from './scenarios.js';
 import { accountRoutes } from './account.js';
 import { paymentRoutes } from './payments/routes.js';
+import { getScenarioPrice } from './payments/catalog.js';
 import { getAllScenariosMerged, getScenarioMerged } from './scenarios-merge.js';
 
 const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
@@ -19,12 +20,22 @@ const FULL_ACCESS_EMAILS = new Set(
 );
 
 const newHostKey = () => randomBytes(24).toString('hex');
+const newJoinKey = () => randomBytes(16).toString('hex');
 
 async function activeUser(auth: A.JwtPayload | null) {
   if (!auth) return null;
   const user = await prisma.user.findUnique({ where: { id: auth.uid } });
   if (!user || !user.active) return null;
   if (user.expiresAt && user.expiresAt < new Date()) return null;
+  return user;
+}
+
+async function requireAdmin(req: any, reply: any) {
+  const user = await activeUser(A.getAuthFromCookie(req));
+  if (!user || user.role !== 'ADMIN') {
+    reply.code(401).send({ error: 'unauthorized' });
+    return null;
+  }
   return user;
 }
 
@@ -43,6 +54,47 @@ async function hasScenarioAccess(
     where: { userId_scenarioId: { userId, scenarioId } }
   });
   return !!purchase;
+}
+
+function validateScenarioData(data: any): string | null {
+  if (!data || typeof data !== 'object') return 'scenario must be an object';
+  if (typeof data.title !== 'string' || !data.title.trim()) return 'title is required';
+  if (!Array.isArray(data.chapters) || data.chapters.length === 0) {
+    return 'at least one chapter is required';
+  }
+  if (!Array.isArray(data.suspects) || data.suspects.length < 2) {
+    return 'at least two suspects are required';
+  }
+  if (!Array.isArray(data.clues)) return 'clues must be an array';
+
+  const ids = new Set<string>();
+  for (const s of data.suspects) {
+    if (!s || typeof s.id !== 'string' || !s.id.trim()) return 'suspect id is required';
+    if (ids.has(s.id)) return `duplicate suspect id: ${s.id}`;
+    ids.add(s.id);
+    if (typeof s.name !== 'string' || !s.name.trim()) return 'suspect name is required';
+  }
+
+  const guilty = data.suspects.filter((s: any) => s.isGuilty).length;
+  if (guilty > 1) return 'only one suspect can be guilty';
+  if (data.killerId && !ids.has(data.killerId)) return 'killerId must reference a suspect';
+  if (guilty === 0 && !data.killerId) return 'killerId or isGuilty is required';
+
+  for (const c of data.clues) {
+    if (!c || typeof c.name !== 'string' || !c.name.trim()) return 'clue name is required';
+    if (!Number.isInteger(c.round) || c.round < 1 || c.round > 4) {
+      return 'clue round must be between 1 and 4';
+    }
+  }
+  if (data.eliminationOrder) {
+    if (!Array.isArray(data.eliminationOrder)) return 'eliminationOrder must be an array';
+    for (const id of data.eliminationOrder) {
+      if (typeof id !== 'string' || !ids.has(id)) {
+        return 'eliminationOrder references an unknown suspect';
+      }
+    }
+  }
+  return null;
 }
 
 type Level = 'info' | 'warn' | 'error';
@@ -82,12 +134,33 @@ export async function routes(app: FastifyInstance) {
   await app.register(accountRoutes);
   await app.register(paymentRoutes);
 
+  app.post('/api/partner-requests', {
+    config: { rateLimit: { max: 5, timeWindow: '1 minute' } }
+  }, async (req, reply) => {
+    const b = (req.body as any) || {};
+    const name = typeof b.name === 'string' ? b.name.trim() : '';
+    const phoneRaw = typeof b.phone === 'string' ? b.phone : '';
+    const phone = phoneRaw.replace(/\D/g, '');
+    const comment =
+      typeof b.comment === 'string' ? b.comment.trim().slice(0, 1000) : '';
+    if (name.length < 2 || name.length > 120) {
+      return reply.code(400).send({ error: 'bad_name' });
+    }
+    if (phone.length < 10 || phone.length > 15) {
+      return reply.code(400).send({ error: 'bad_phone' });
+    }
+    const lead = await prisma.partnerLead.create({
+      data: { name, phone, comment: comment || null, source: 'landing' }
+    });
+    return { ok: true, id: lead.id };
+  });
+
   // ============================================================
   // ADMIN: HOSTS
   // ============================================================
 
   app.get('/api/admin/hosts', async (req, reply) => {
-    if (!A.requireRole(req, reply, 'ADMIN')) return;
+    if (!(await requireAdmin(req, reply))) return;
     return prisma.user.findMany({
       where: { role: 'HOST' },
       orderBy: { createdAt: 'desc' },
@@ -100,7 +173,7 @@ export async function routes(app: FastifyInstance) {
   });
 
   app.post('/api/admin/hosts', async (req, reply) => {
-    if (!A.requireRole(req, reply, 'ADMIN')) return;
+    if (!(await requireAdmin(req, reply))) return;
     const {
       email: rawEmail,
       password,
@@ -136,7 +209,7 @@ export async function routes(app: FastifyInstance) {
   });
 
   app.post('/api/admin/hosts/:id/toggle', async (req, reply) => {
-    if (!A.requireRole(req, reply, 'ADMIN')) return;
+    if (!(await requireAdmin(req, reply))) return;
     const { id } = req.params as any;
     const u = await prisma.user.findUnique({ where: { id } });
     if (!u) return reply.code(404).send({ error: 'not_found' });
@@ -145,7 +218,7 @@ export async function routes(app: FastifyInstance) {
   });
 
   app.delete('/api/admin/hosts/:id', async (req, reply) => {
-    if (!A.requireRole(req, reply, 'ADMIN')) return;
+    if (!(await requireAdmin(req, reply))) return;
     const { id } = req.params as any;
     const auth = A.getAuthFromCookie(req);
     if (auth && auth.uid === id) {
@@ -170,7 +243,7 @@ export async function routes(app: FastifyInstance) {
 
   // ---- Admin: monitoring ----
   app.get('/api/admin/sessions', async (req, reply) => {
-    if (!A.requireRole(req, reply, 'ADMIN')) return;
+    if (!(await requireAdmin(req, reply))) return;
 
     const sessions = await prisma.gameSession.findMany({
       orderBy: { createdAt: 'desc' },
@@ -180,6 +253,19 @@ export async function routes(app: FastifyInstance) {
         _count: { select: { players: true, logs: true } }
       }
     });
+
+    // Один запрос логов на все сессии вместо N+1.
+    const logRows = await prisma.gameLog.findMany({
+      where: { sessionId: { in: sessions.map(s => s.id) } },
+      select: { sessionId: true, event: true, payload: true, createdAt: true },
+      orderBy: { createdAt: 'asc' }
+    });
+    const logsBySession = new Map<string, typeof logRows>();
+    for (const row of logRows) {
+      const list = logsBySession.get(row.sessionId) || [];
+      list.push(row);
+      logsBySession.set(row.sessionId, list);
+    }
 
     // Считаем метрики для каждой сессии
     const result = await Promise.all(sessions.map(async s => {
@@ -192,11 +278,7 @@ export async function routes(app: FastifyInstance) {
         scenario?.killerId ??
         scenario?.suspects?.find((x: any) => x.isGuilty)?.id;
 
-      const logs = await prisma.gameLog.findMany({
-        where: { sessionId: s.id },
-        select: { event: true, payload: true, createdAt: true },
-        orderBy: { createdAt: 'asc' }
-      });
+      const logs = logsBySession.get(s.id) || [];
 
       // Средняя длительность обсуждения
       const discLogs = logs.filter(
@@ -270,7 +352,7 @@ export async function routes(app: FastifyInstance) {
   });
 
   app.get('/api/admin/sessions/:code/logs', async (req, reply) => {
-    if (!A.requireRole(req, reply, 'ADMIN')) return;
+    if (!(await requireAdmin(req, reply))) return;
     const { code } = req.params as any;
 
     const session = await prisma.gameSession.findUnique({ where: { code } });
@@ -335,6 +417,7 @@ app.post('/api/host/sessions', async (req, reply) => {
       roundDurationSec: Math.max(60, Math.min(1800, Math.floor(Number(roundDurationSec) || 600)))
     });
     state.hostKey = newHostKey();
+    state.joinKey = newJoinKey();
 
     const session = await prisma.gameSession.create({
       data: {
@@ -359,7 +442,7 @@ app.post('/api/host/sessions', async (req, reply) => {
       }
     });
 
-    return { code, id: session.id, hostKey: state.hostKey };
+    return { code, id: session.id, hostKey: state.hostKey, joinKey: state.joinKey };
   }
 
   // ============================================================
@@ -378,6 +461,7 @@ app.post('/api/host/sessions', async (req, reply) => {
 
   const state = E.createInitialState(code, sc.id, !!isDemo);
   state.hostKey = newHostKey();
+  state.joinKey = newJoinKey();
   // Клонируем сценарий, чтобы host:inject-clue не мутировал общий SCENARIOS
   state.scenarioData = JSON.parse(JSON.stringify(sc));
   const session = await prisma.gameSession.create({
@@ -406,7 +490,7 @@ app.post('/api/host/sessions', async (req, reply) => {
     }
   });
 
-  return { code, id: session.id, hostKey: state.hostKey };
+  return { code, id: session.id, hostKey: state.hostKey, joinKey: state.joinKey };
 });
 
 // ============================================
@@ -415,7 +499,7 @@ app.post('/api/host/sessions', async (req, reply) => {
 
 // Получить смерженный сценарий + признак «есть ли правки»
 app.get('/api/admin/scenarios/:id', async (req, reply) => {
-  if (!A.requireRole(req, reply, 'ADMIN')) return;
+  if (!(await requireAdmin(req, reply))) return;
   const { id } = req.params as any;
   const merged = await getScenarioMerged(id);
   if (!merged) return reply.code(404).send({ error: 'not_found' });
@@ -425,12 +509,16 @@ app.get('/api/admin/scenarios/:id', async (req, reply) => {
 
 // Сохранить правки (полная замена сценария)
 app.post('/api/admin/scenarios/:id', async (req, reply) => {
-  if (!A.requireRole(req, reply, 'ADMIN')) return;
+  if (!(await requireAdmin(req, reply))) return;
   const { id } = req.params as any;
   const base = SCENARIOS.find(s => s.id === id);
   if (!base) return reply.code(404).send({ error: 'not_found' });
   const data = (req.body as any)?.data;
   if (!data || typeof data !== 'object') return reply.code(400).send({ error: 'bad_data' });
+  const problem = validateScenarioData(data);
+  if (problem) {
+    return reply.code(400).send({ error: 'bad_scenario', details: problem });
+  }
 
   await prisma.scenarioEdit.upsert({
     where: { id },
@@ -443,14 +531,14 @@ app.post('/api/admin/scenarios/:id', async (req, reply) => {
 
 // Сбросить к базовой версии
 app.delete('/api/admin/scenarios/:id', async (req, reply) => {
-  if (!A.requireRole(req, reply, 'ADMIN')) return;
+  if (!(await requireAdmin(req, reply))) return;
   const { id } = req.params as any;
   await prisma.scenarioEdit.deleteMany({ where: { id } });
   return { ok: true };
 });
 
   app.patch('/api/admin/hosts/:id', async (req, reply) => {
-    if (!A.requireRole(req, reply, 'ADMIN')) return;
+    if (!(await requireAdmin(req, reply))) return;
     const { id } = req.params as any;
     const {
       email: rawEmail, password, firstName, lastName,
@@ -497,11 +585,19 @@ app.delete('/api/admin/scenarios/:id', async (req, reply) => {
     return { ok: true };
   });
 
+// Заявки партнёров с лендинга
+app.get('/api/admin/partner-requests', async (req, reply) => {
+  if (!(await requireAdmin(req, reply))) return;
+  return prisma.partnerLead.findMany({
+    orderBy: { createdAt: 'desc' },
+    take: 100
+  });
+});
+
 // Список всех сценариев (для левой колонки админки)
 app.get('/api/admin/scenarios', async (req, reply) => {
-  if (!A.requireRole(req, reply, 'ADMIN')) return;
-  const edits = await prisma.scenarioEdit.findMany();
-  const editMap = new Map(edits.map(e => [e.id, e.updatedAt]));
+  if (!(await requireAdmin(req, reply))) return;
+  const edits = await prisma.scenarioEdit.findMany();  const editMap = new Map(edits.map(e => [e.id, e.updatedAt]));
   return SCENARIOS.map(s => ({
     id: s.id,
     title: s.title,
@@ -517,7 +613,7 @@ app.get('/api/admin/scenarios', async (req, reply) => {
 // ============================================
 
 app.get('/api/admin/scenarios/:id/flush', async (req, reply) => {
-  if (!A.requireRole(req, reply, 'ADMIN')) return;
+  if (!(await requireAdmin(req, reply))) return;
   const { id } = req.params as any;
 
   const base = SCENARIOS.find(s => s.id === id);
@@ -616,6 +712,7 @@ function toTsObject(value: any, indent: number): string {
       title: s.title,
       description: s.description,
       icon: s.icon,
+      price: getScenarioPrice(s.id),
       isLocked: !(
         hasFullAccess ||
         FREE_SCENARIOS.has(s.id) ||

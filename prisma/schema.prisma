@@ -104,6 +104,8 @@ model GameSession {
   logs    GameLog[]
 
   @@index([code])
+  @@index([hostId, createdAt])
+  @@index([status, createdAt])
 }
 
 model Player {
@@ -154,6 +156,7 @@ model GameLog {
   session GameSession @relation(fields: [sessionId], references: [id], onDelete: Cascade, onUpdate: Cascade)
 
   @@index([sessionId])
+  @@index([sessionId, createdAt])
   @@index([code])
   @@index([createdAt])
   @@index([event])
@@ -164,4 +167,17 @@ model ScenarioEdit {
   data      Json                    // патч (те же поля, что и в сценарии, но частично)
   updatedAt DateTime @updatedAt
   createdAt DateTime @default(now())
+}
+
+model PartnerLead {
+  id        String   @id @default(cuid())
+  name      String
+  phone     String
+  comment   String?
+  source    String   @default("landing")
+  status    String   @default("new")
+  createdAt DateTime @default(now())
+
+  @@index([createdAt])
+  @@index([status])
 }

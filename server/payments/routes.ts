@@ -6,7 +6,14 @@ import { getProvider } from './registry.js';
 import { createPayment, applyProviderStatus, buyWithBalance } from './service.js';
 import { getScenarioPrice, TOPUP_MIN, TOPUP_MAX } from './catalog.js';
 
-const KNOWN_ERRORS = new Set(['bad_amount', 'bad_scenario', 'already_owned', 'insufficient_funds', 'provider_unavailable']);
+const KNOWN_ERRORS = new Set([
+  'bad_amount',
+  'bad_scenario',
+  'already_owned',
+  'insufficient_funds',
+  'provider_unavailable',
+  'conflict'
+]);
 
 const publicPayment = (p: any) => ({
   id: p.id,
@@ -51,7 +58,7 @@ export async function paymentRoutes(app: FastifyInstance) {
   }, async (req, reply) => {
     const auth = A.getAuthFromCookie(req);
     if (!auth) return reply.code(401).send({ error: 'unauthorized' });
-    const { purpose, amount, scenarioId } = (req.body as any) || {};
+    const { purpose, amount, scenarioId, idempotencyKey } = (req.body as any) || {};
     if (purpose !== 'TOPUP' && purpose !== 'SCENARIO') return reply.code(400).send({ error: 'bad_purpose' });
     if (purpose === 'TOPUP' && (!Number.isInteger(amount) || amount < TOPUP_MIN || amount > TOPUP_MAX)) {
       return reply.code(400).send({ error: 'bad_amount' });
@@ -66,7 +73,9 @@ export async function paymentRoutes(app: FastifyInstance) {
         purpose,
         amount: purpose === 'TOPUP' ? amount : undefined,
         scenarioId: purpose === 'SCENARIO' ? scenarioId : undefined,
-        returnUrl: `${base}/?payment=return`
+        returnUrl: `${base}/?payment=return`,
+        idempotencyKey:
+          typeof idempotencyKey === 'string' ? idempotencyKey : undefined
       });
       return publicPayment(p);
     } catch (e: any) {

@@ -1168,7 +1168,6 @@ export default function Screen() {
   const [state, setState] = useState<any>(null);
   const [qr, setQr] = useState('');
   const [busy, setBusy] = useState(false);
-  const [accuseOpen, setAccuseOpen] = useState(false);
   const sock = useRef(getSocket());
   const audio = useAudio();
   const [bgUrl, setBgUrl] = useState<string>('');
@@ -1246,18 +1245,18 @@ export default function Screen() {
   useEffect(() => {
     if (!state) return;
     if (state.isCustom) return;
-    const url = `${location.origin}/play/${code}`;
+    const url = `${location.origin}/play/${code}${state.joinKey ? `?j=${encodeURIComponent(state.joinKey)}` : ""}`;
     QRCode.toDataURL(url, {
       width: 320,
       margin: 1,
       color: { dark: '#1a0f0a', light: '#f3e6cf' }
     }).then(setQr);
-  }, [state?.code, code, state?.isCustom]);
+  }, [state?.code, code, state?.isCustom, state?.joinKey]);
 
   // QR для custom-лоби
   useEffect(() => {
     if (!state?.isCustom || state.phase !== 'lobby') return;
-    const url = `${location.origin}/play/${code}`;
+    const url = `${location.origin}/play/${code}${state.joinKey ? `?j=${encodeURIComponent(state.joinKey)}` : ""}`;
     QRCode.toDataURL(url, {
       width: 240,
       margin: 1,
@@ -1268,11 +1267,11 @@ export default function Screen() {
         slot.innerHTML = `<img src="${dataUrl}" alt="QR" width="240" height="240" />`;
       }
     });
-  }, [state?.isCustom, state?.phase, code]);
+  }, [state?.isCustom, state?.phase, code, state?.joinKey]);
 
   useEffect(() => {
     if (!state?.isCustom || state.phase !== 'build') return;
-    const url = `${location.origin}/play/${code}`;
+    const url = `${location.origin}/play/${code}${state.joinKey ? `?j=${encodeURIComponent(state.joinKey)}` : ""}`;
     QRCode.toDataURL(url, {
       width: 200,
       margin: 1,
@@ -1281,7 +1280,7 @@ export default function Screen() {
       const slot = document.getElementById('qr-container-build');
       if (slot) slot.innerHTML = `<img src="${dataUrl}" alt="QR" width="176" height="176" />`;
     });
-  }, [state?.isCustom, state?.phase, code]);
+  }, [state?.isCustom, state?.phase, code, state?.joinKey]);
 
   const advance = () => {
     if (busy) return;
@@ -1493,7 +1492,6 @@ export default function Screen() {
                 advance={advance}
                 goBack={goBack}
                 busy={busy}
-                onAccuse={() => setAccuseOpen(true)}
                 onTogglePause={togglePause}
                 onInjectClue={() => setInjectOpen(true)}
               />
@@ -1514,7 +1512,6 @@ export default function Screen() {
               advance={advance}
               goBack={goBack}
               busy={busy}
-              onAccuse={() => setAccuseOpen(true)}
               onTogglePause={togglePause}
               onInjectClue={state.isCustom ? () => setInjectOpen(true) : undefined}
             />
@@ -1666,13 +1663,6 @@ export default function Screen() {
           />
         )}
       </div>
-      {accuseOpen && phase === 'discussion' && (
-        <AccuseModal
-          suspects={aliveSuspects}
-          onClose={() => setAccuseOpen(false)}
-          onConfirm={() => setAccuseOpen(false)}
-        />
-      )}
 
       {injectOpen && phase === 'discussion' && state.isCustom && (
         <InjectClueModal

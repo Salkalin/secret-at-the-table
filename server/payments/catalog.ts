@@ -1,4 +1,8 @@
-export const SCENARIO_PRICES: Record<string, number> = {};
+// Цены в копейках. dinner — бесплатное дело.
+export const SCENARIO_PRICES: Record<string, number> = {
+  manor: 99_000,
+  theatre: 149_000
+};
 
 export const getScenarioPrice = (scenarioId: string): number => SCENARIO_PRICES[scenarioId] ?? 0;
 

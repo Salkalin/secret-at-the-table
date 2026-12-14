@@ -1,9 +1,10 @@
-import { useEffect, useState } from 'react';
+import { lazy, Suspense, useEffect, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
-import ThreeScene from './ThreeScene';
 import AuthModal, { type AuthMode } from './AuthModal';
 import ProfileMenu from './ProfileMenu';
 import { useAccount, type Me } from '../account';
+
+const ThreeScene = lazy(() => import('./ThreeScene'));
 
 type ScenarioCard = {
   id: string;
@@ -95,7 +96,9 @@ export default function Landing() {
 
   return (
     <div className="relative bg-lnd-ink text-lnd-text font-sans min-h-screen">
-      <ThreeScene />
+      <Suspense fallback={null}>
+        <ThreeScene />
+      </Suspense>
 
       <ProfileMenu onLogin={() => setAuth({ open: true, mode: 'login', fromCase: false })} />
 

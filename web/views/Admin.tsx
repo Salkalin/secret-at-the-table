@@ -36,7 +36,7 @@ type LogRow = {
 // ============================================================
 
 export default function Admin() {
-  const [tab, setTab] = useState<'hosts' | 'logs' | 'scenarios'>('hosts');
+  const [tab, setTab] = useState<'hosts' | 'logs' | 'scenarios' | 'leads'>('hosts');
 
   return (
     <div className="max-w-[1400px] mx-auto p-6 space-y-6">
@@ -52,6 +52,9 @@ export default function Admin() {
           <TabBtn active={tab === 'scenarios'} onClick={() => setTab('scenarios')}>
             Сценарии
           </TabBtn>
+          <TabBtn active={tab === 'leads'} onClick={() => setTab('leads')}>
+            Заявки
+          </TabBtn>
           <Btn
             onClick={async () => {
               await api('/api/logout', { method: 'POST' });
@@ -66,6 +69,7 @@ export default function Admin() {
       {tab === 'hosts' && <HostsTab />}
       {tab === 'logs' && <LogsTab />}
       {tab === 'scenarios' && <ScenariosTab />}
+      {tab === 'leads' && <LeadsTab />}
     </div>
   );
 }
@@ -332,6 +336,69 @@ function HostsTab() {
       )}
 
     </>
+  );
+}
+
+// ============================================================
+// LEADS (заявки партнёров)
+// ============================================================
+
+type Lead = {
+  id: string;
+  name: string;
+  phone: string;
+  comment: string | null;
+  source: string;
+  status: string;
+  createdAt: string;
+};
+
+function LeadsTab() {
+  const [leads, setLeads] = useState<Lead[]>([]);
+  const [loading, setLoading] = useState(true);
+
+  useEffect(() => {
+    api<Lead[]>('/api/admin/partner-requests')
+      .then(setLeads)
+      .catch(() => setLeads([]))
+      .finally(() => setLoading(false));
+  }, []);
+
+  return (
+    <Card>
+      <h2 className="text-2xl mb-4">Заявки партнёров</h2>
+      {loading && <div className="text-muted text-sm">Загрузка…</div>}
+      {!loading && leads.length === 0 && (
+        <div className="text-muted text-sm">Заявок пока нет</div>
+      )}
+      <div className="space-y-2">
+        {leads.map(l => (
+          <div
+            key={l.id}
+            className="border border-line rounded-lg p-4 flex flex-wrap gap-4 justify-between"
+          >
+            <div className="min-w-0">
+              <div className="font-semibold text-text">{l.name}</div>
+              <a
+                href={`tel:${l.phone}`}
+                className="text-accent text-sm font-mono hover:underline"
+              >
+                {l.phone}
+              </a>
+              {l.comment && (
+                <div className="text-sm text-muted mt-1 max-w-[640px]">
+                  {l.comment}
+                </div>
+              )}
+            </div>
+            <div className="text-right text-xs text-muted">
+              <div>{new Date(l.createdAt).toLocaleString('ru')}</div>
+              <div className="mt-1 uppercase tracking-wider">{l.status}</div>
+            </div>
+          </div>
+        ))}
+      </div>
+    </Card>
   );
 }
 

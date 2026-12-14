@@ -1,14 +1,17 @@
 import { useState } from 'react';
 import { BIZ_BENEFITS } from './data';
+import { api } from '../api';
 
 export default function PartnerForm() {
   const [name, setName] = useState('');
   const [phone, setPhone] = useState('');
+  const [comment, setComment] = useState('');
   const [err, setErr] = useState('');
   const [sent, setSent] = useState(false);
   const [sentName, setSentName] = useState('');
+  const [busy, setBusy] = useState(false);
 
-  function submit(e: React.FormEvent) {
+  async function submit(e: React.FormEvent) {
     e.preventDefault();
     const n = name.trim();
     const ph = phone.replace(/\D/g, '');
@@ -21,8 +24,19 @@ export default function PartnerForm() {
       return;
     }
     setErr('');
-    setSentName(n.replace(/</g, ''));
-    setSent(true);
+    setBusy(true);
+    try {
+      await api('/api/partner-requests', {
+        method: 'POST',
+        body: JSON.stringify({ name: n, phone, comment })
+      });
+      setSentName(n);
+      setSent(true);
+    } catch {
+      setErr('Не удалось отправить заявку. Попробуйте ещё раз.');
+    } finally {
+      setBusy(false);
+    }
   }
 
   return (
@@ -96,15 +110,30 @@ export default function PartnerForm() {
                   />
                 </label>
 
+                <label className="block mb-3.5">
+                  <span className="block text-[12px] font-semibold tracking-[.06em] mb-2 opacity-75">
+                    Комментарий (необязательно)
+                  </span>
+                  <textarea
+                    value={comment}
+                    onChange={e => setComment(e.target.value)}
+                    rows={2}
+                    maxLength={1000}
+                    placeholder="Сколько столов, в какие дни планируете игры"
+                    className="w-full px-4 py-3.5 rounded-[10px] border border-[rgba(42,28,20,.2)] bg-[#fbf3e3] text-[#1d120c] text-[15px] outline-none focus:border-[#b86a1c] transition resize-none"
+                  />
+                </label>
+
                 <div className="min-h-[20px] text-[13px] text-[#c0452a] mt-1 mb-1">
                   {err}
                 </div>
 
                 <button
                   type="submit"
-                  className="w-full px-6 py-4 rounded-xl bg-lnd-amber text-[#1a0f0a] font-bold text-[15px] inline-flex items-center justify-center gap-2.5 hover:bg-[#ffb85a] transition mt-2"
+                  disabled={busy}
+                  className="w-full px-6 py-4 rounded-xl bg-lnd-amber text-[#1a0f0a] font-bold text-[15px] inline-flex items-center justify-center gap-2.5 hover:bg-[#ffb85a] transition mt-2 disabled:opacity-50"
                 >
-                  Отправить заявку
+                  {busy ? 'Отправляем…' : 'Отправить заявку'}
                   <i className="fa-solid fa-arrow-right" />
                 </button>
               </form>

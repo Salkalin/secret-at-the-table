@@ -2,12 +2,14 @@ import { useEffect, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { api } from '../api';
 import { Btn } from '../ui';
+import { formatRub } from '../account';
 
 type Scen = {
   id: string;
   title: string;
   description: string;
   icon: string;
+  price?: number;
   isLocked?: boolean;
 };
 
@@ -93,12 +95,32 @@ export default function Host() {
     location.href = '/';
   }
 
+  async function buyScenario(card: { id: string; price?: number }) {
+    if (busy) return;
+    setBusy(true);
+    try {
+      await api(`/api/scenarios/${card.id}/buy`, { method: 'POST' });
+      const fresh = await api<Scen[]>('/api/scenarios');
+      setScens(fresh);
+      setSelected(card.id);
+    } catch (e: any) {
+      alert(
+        e?.message === 'insufficient_funds'
+          ? 'Недостаточно средств на балансе. Пополните баланс в профиле на главной.'
+          : 'Не удалось открыть сюжет. Попробуйте позже.'
+      );
+    } finally {
+      setBusy(false);
+    }
+  }
+
   const allCards = [
-    { id: 'random', title: 'Случайное дело', description: 'Пусть решит жребий следствия. Вы узнаете дело, когда откроете папку.', ...RANDOM_META, isLocked: false },
+    { id: 'random', title: 'Случайное дело', description: 'Пусть решит жребий следствия. Вы узнаете дело, когда откроете папку.', price: 0, ...RANDOM_META, isLocked: false },
     ...scens.map(s => ({
       id: s.id,
       title: s.title,
       description: s.description,
+      price: s.price ?? 0,
       ...(SCENARIO_META[s.id] || RANDOM_META),
       // Приоритет: явный isLocked с бэкенда, иначе старый soon из мета
       isLocked: s.isLocked || (SCENARIO_META[s.id] || RANDOM_META).soon === true
@@ -125,12 +147,15 @@ export default function Host() {
           return (
             <button
   key={card.id}
-  disabled={card.isLocked}
-  onClick={() => !card.isLocked && setSelected(card.id)}
+  disabled={busy}
+  onClick={() => {
+    if (card.isLocked) void buyScenario(card);
+    else setSelected(card.id);
+  }}
   className={
     'relative text-left rounded-[18px] p-6 min-h-[260px] flex flex-col transition overflow-hidden border ' +
     (card.isLocked
-      ? 'border-line opacity-60 cursor-not-allowed'
+      ? 'border-line cursor-pointer'
       : isSel
       ? 'border-transparent'
       : 'border-line hover:-translate-y-1')
@@ -188,11 +213,15 @@ export default function Host() {
                 </span>
               )}
               {card.isLocked && (
-  <div className="absolute inset-0 bg-black/70 rounded-[18px] flex items-center justify-center z-10">
+  <div className="absolute inset-0 bg-black/75 rounded-[18px] flex items-center justify-center z-10">
     <div className="text-center px-4">
       <i className="fa-solid fa-lock text-2xl text-accent mb-2" />
-      <div className="font-serif text-lg text-text">В разработке</div>
-      <div className="text-xs text-muted mt-1">Будет доступно позже</div>
+      <div className="font-serif text-lg text-text">
+        {card.price ? formatRub(card.price) : 'Закрыто'}
+      </div>
+      <div className="text-xs text-muted mt-1">
+        Нажмите, чтобы купить сюжет
+      </div>
     </div>
   </div>
 )}

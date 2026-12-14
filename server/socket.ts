@@ -1,5 +1,5 @@
 import { Server } from 'socket.io';
-import { timingSafeEqual } from 'node:crypto';
+import { randomBytes, timingSafeEqual } from 'node:crypto';
 import { prisma } from './db.js';
 import * as E from './engine.js';
 import { log } from './routes.js';
@@ -73,6 +73,35 @@ function playerRole(s: E.GameState, teamId: string | null | undefined) {
   };
 }
 
+function newPlayerToken() {
+  return randomBytes(18).toString('hex');
+}
+
+function findPlayerByToken(s: E.GameState, token: string) {
+  for (const team of s.teams) {
+    for (const player of team.players || []) {
+      if (player.token && player.token === token) return { team, player };
+    }
+  }
+  return null;
+}
+
+function ensurePlayerToken(
+  team: E.TeamState,
+  nickname: string,
+  socketId: string
+) {
+  if (!team.players) team.players = [];
+  let player = team.players.find(p => p.nickname === nickname);
+  if (!player) {
+    player = { socketId, nickname, joinedAt: Date.now() };
+    team.players.push(player);
+  }
+  player.socketId = socketId;
+  if (!player.token) player.token = newPlayerToken();
+  return player;
+}
+
 // ============================================================
 // TIMERS
 // ============================================================
@@ -104,7 +133,7 @@ async function emitRoles(io: Server, code: string, ns: E.GameState) {
 
 function broadcastState(io: Server, code: string, ns: E.GameState) {
   const revealSolution = ns.phase === 'end';
-  const screenPub = E.publicState(ns, { revealSolution });
+  const screenPub = E.publicState(ns, { revealSolution, isScreen: true });
   const playPub = E.publicState(ns, { revealSolution: false });
   const hostPub = E.publicState(ns, { revealSolution, isHost: true });
   io.to(`screen:${code}`).emit('state', screenPub);
@@ -401,7 +430,8 @@ export function attachSocket(io: Server) {
         isHost,
         state: E.publicState(s, {
           revealSolution: s.phase === 'end',
-          isHost
+          isHost,
+          isScreen: true
         })
       });
     });
@@ -459,6 +489,8 @@ export function attachSocket(io: Server) {
       wantCaptain: boolean;
       reconnectTeamId?: string;
       targetTeamId?: string;
+      joinKey?: string;
+      playerToken?: string;
     }, cb?: any) => {
       const { code, wantCaptain, reconnectTeamId } = payload;
       const nickname = String(payload.nickname || '').trim().slice(0, 32);
@@ -467,6 +499,51 @@ export function attachSocket(io: Server) {
       ensureSessionRuntime(io, code);
       if (!nickname) return cb?.({ error: 'no_name' });
 
+      const playerToken =
+        typeof payload.playerToken === 'string' ? payload.playerToken : undefined;
+
+      // Восстановление по подписанному токену: ник и команда берутся
+      // из состояния, а не из тела запроса — перехватить капитанство нельзя.
+      const byToken = playerToken ? findPlayerByToken(s, playerToken) : null;
+      if (byToken) {
+        const { team, player } = byToken;
+        team.captainId = team.captainName === player.nickname ? socket.id : team.captainId;
+        const isCap = team.captainName === player.nickname;
+        player.socketId = socket.id;
+        socket.data = {
+          ...(socket.data as any),
+          code,
+          teamId: team.id,
+          isCaptain: isCap,
+          nickname: player.nickname
+        };
+        socket.join(`play:${code}`);
+
+        const dbS = await prisma.gameSession.findUnique({ where: { code } });
+        if (dbS) {
+          await log({
+            sessionId: dbS.id, code, event: 'player:reconnect', actor: player.nickname,
+            payload: { teamId: team.id, isCaptain: isCap, socketId: socket.id }
+          });
+        }
+        await persistState(code, s);
+        broadcastState(io, code, s);
+        const role = playerRole(s, team.id);
+        if (s.phase === 'reveal') socket.emit('role', role);
+        return cb?.({
+          state: E.publicState(s, { revealSolution: false }),
+          teamId: team.id,
+          isCaptain: isCap,
+          playerToken,
+          ...role
+        });
+      }
+
+      // Первый вход/переподключение без токена требуют ключ из QR.
+      if (s.joinKey && payload.joinKey !== s.joinKey) {
+        return cb?.({ error: 'bad_join_key' });
+      }
+
       let teamId: string | null = null;
       let isCaptain = false;
 
@@ -474,16 +551,17 @@ export function attachSocket(io: Server) {
         const existing = s.teams.find(t => t.id === reconnectTeamId);
         if (existing) {
           teamId = existing.id;
-          isCaptain = existing.captainName === nickname;
+          const player = ensurePlayerToken(existing, nickname, socket.id);
+          isCaptain = existing.captainName === player.nickname;
           if (isCaptain) existing.captainId = socket.id;
-          socket.data = { ...(socket.data as any), code, teamId, isCaptain, nickname };
+          socket.data = { ...(socket.data as any), code, teamId, isCaptain, nickname: player.nickname };
           socket.join(`play:${code}`);
 
           const dbS = await prisma.gameSession.findUnique({ where: { code } });
           if (dbS) {
             await log({
               sessionId: dbS.id, code, event: 'player:reconnect',
-              actor: nickname,
+              actor: player.nickname,
               payload: {
                 teamId, isCaptain, socketId: socket.id,
                 userAgent: (socket.handshake.headers['user-agent'] || '').slice(0, 120)
@@ -495,7 +573,13 @@ export function attachSocket(io: Server) {
           broadcastState(io, code, s);
           const role = playerRole(s, teamId);
           if (s.phase === 'reveal') socket.emit('role', role);
-          return cb?.({ state: E.publicState(s, { revealSolution: false }), teamId, isCaptain, ...role });
+          return cb?.({
+            state: E.publicState(s, { revealSolution: false }),
+            teamId,
+            isCaptain,
+            playerToken: player.token,
+            ...role
+          });
         }
       }
 
@@ -510,13 +594,7 @@ export function attachSocket(io: Server) {
           candidates[0];
         if (mine) {
           mine.captainId = socket.id;
-          if (!mine.players) mine.players = [];
-          mine.players = mine.players.filter(p => p.socketId !== socket.id);
-          mine.players.push({
-            socketId: socket.id,
-            nickname: nickname.trim(),
-            joinedAt: Date.now()
-          });
+          ensurePlayerToken(mine, nickname.trim(), socket.id);
           teamId = mine.id;
           isCaptain = false;
         } else if (s.phase === 'lobby' || s.phase === 'build') {
@@ -613,6 +691,11 @@ export function attachSocket(io: Server) {
       socket.data = { ...(socket.data as any), code, teamId, isCaptain, nickname };
       socket.join(`play:${code}`);
 
+      const joinedTeam = teamId ? s.teams.find(t => t.id === teamId) : null;
+      const joinedPlayer = joinedTeam
+        ? ensurePlayerToken(joinedTeam, nickname.trim(), socket.id)
+        : null;
+
       const dbS = await prisma.gameSession.findUnique({ where: { code } });
       if (dbS) {
         await log({
@@ -630,7 +713,13 @@ export function attachSocket(io: Server) {
       broadcastState(io, code, s);
       const role = playerRole(s, teamId);
       if (s.phase === 'reveal') socket.emit('role', role);
-      cb?.({ state: pub, teamId, isCaptain, ...role });
+      cb?.({
+        state: pub,
+        teamId,
+        isCaptain,
+        playerToken: joinedPlayer?.token,
+        ...role
+      });
     });
 
     // ============================================================

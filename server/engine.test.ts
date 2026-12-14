@@ -120,3 +120,21 @@ test('resetSession сохраняет кастомный конструктор'
   assert.equal(ns.customGenerated, false);
   assert.equal(ns.hostClaimed, true);
 });
+
+test('joinKey виден экрану/ведущему, но не игрокам', () => {
+  const s = E.createInitialState('TEST', 'dinner');
+  s.joinKey = 'join-secret';
+  s.teams = [team('t1', 'Стол 1')];
+  s.teams[0].players[0].token = 'player-secret';
+
+  const play: any = E.publicState(s, { revealSolution: false });
+  const screen: any = E.publicState(s, { revealSolution: false, isScreen: true });
+  const host: any = E.publicState(s, { revealSolution: false, isHost: true });
+
+  assert.equal(play.joinKey, undefined);
+  assert.equal(screen.joinKey, 'join-secret');
+  assert.equal(host.joinKey, 'join-secret');
+  assert.equal(JSON.stringify(play).includes('player-secret'), false);
+  assert.equal(JSON.stringify(host).includes('player-secret'), false);
+  assert.equal(play.teams[0].players[0].token, undefined);
+});

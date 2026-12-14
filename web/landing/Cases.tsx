@@ -54,7 +54,10 @@ export default function Cases({ onLogin }: { onLogin: () => void }) {
   const allCards = [RANDOM_CARD, ...scenarios];
 
   function handleClick() {
-    // См. props ниже
+    if (selected !== 'random') {
+      sessionStorage.setItem('preferred_case', selected);
+    }
+    onLogin();
   }
 
   return (
@@ -144,7 +147,7 @@ export default function Cases({ onLogin }: { onLogin: () => void }) {
 
       <div className="mt-12 flex justify-center">
         <button
-          onClick={onLogin}
+          onClick={handleClick}
           className="px-8 py-4 rounded-xl bg-lnd-amber text-[#1a0f0a] font-bold text-[15px] inline-flex items-center gap-3 hover:-translate-y-0.5 hover:bg-[#ffb85a] transition shadow-[0_10px_40px_-12px_rgba(242,165,65,0.7)]"
         >
           <i className="fa-solid fa-magnifying-glass" />

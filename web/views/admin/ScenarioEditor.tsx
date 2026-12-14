@@ -306,7 +306,11 @@ function CollectionEditor({
     const template =
       EMPTY_TEMPLATES[name] ||
       (items[0] ? createEmptyLike(items[0]) : {});
-    const next = [...items, JSON.parse(JSON.stringify(template))];
+    const copy = JSON.parse(JSON.stringify(template));
+    if (name === 'suspects' && !copy.id) {
+      copy.id = `s${Date.now().toString(36)}`;
+    }
+    const next = [...items, copy];
     onChange(next);
     setOpen(s => new Set([...s, next.length - 1]));
   }
