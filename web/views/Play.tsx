@@ -1081,6 +1081,10 @@ export default function Play() {
             const msg =
               res.error === 'bad_join_key'
                 ? 'Ссылка устарела — отсканируйте QR-код заново'
+                : res.error === 'name_taken'
+                ? 'Это имя уже занято за столом — выберите другое'
+                : res.error === 'token_required'
+                ? 'Не удалось подтвердить вход. Откройте ссылку игрока заново.'
                 : res.error === 'duplicate_name'
                 ? 'Игрок с таким именем уже за столом — выберите другое имя'
                 : res.error === 'game_started'
@@ -1157,6 +1161,10 @@ export default function Play() {
           const msg =
             res.error === 'bad_join_key'
               ? 'Ссылка устарела — отсканируйте QR-код заново'
+              : res.error === 'name_taken'
+              ? 'Это имя уже занято за столом — выберите другое'
+              : res.error === 'token_required'
+              ? 'Не удалось подтвердить вход. Откройте ссылку игрока заново.'
               : res.error === 'no_teams'
               ? 'Сначала создайте стол капитаном'
               : res.error === 'duplicate_name'
@@ -1200,6 +1208,10 @@ export default function Play() {
             setErr(
               res.error === 'bad_join_key'
                 ? 'Ссылка устарела — отсканируйте QR-код заново'
+                : res.error === 'name_taken'
+                ? 'Это имя уже занято за столом — выберите другое'
+                : res.error === 'token_required'
+                ? 'Не удалось подтвердить вход. Откройте ссылку игрока заново.'
                 : res.error === 'game_started'
                 ? 'Игра уже началась'
                 : res.error

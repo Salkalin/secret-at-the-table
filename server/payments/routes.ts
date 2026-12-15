@@ -33,7 +33,7 @@ export async function paymentRoutes(app: FastifyInstance) {
   );
 
   app.get('/api/purchases', async (req, reply) => {
-    const auth = A.getAuthFromCookie(req);
+    const auth = await A.getActiveAuth(req);
     if (!auth) return reply.code(401).send({ error: 'unauthorized' });
     return prisma.purchase.findMany({
       where: { userId: auth.uid },
@@ -43,7 +43,7 @@ export async function paymentRoutes(app: FastifyInstance) {
   });
 
   app.get('/api/payments', async (req, reply) => {
-    const auth = A.getAuthFromCookie(req);
+    const auth = await A.getActiveAuth(req);
     if (!auth) return reply.code(401).send({ error: 'unauthorized' });
     const list = await prisma.payment.findMany({
       where: { userId: auth.uid },
@@ -56,7 +56,7 @@ export async function paymentRoutes(app: FastifyInstance) {
   app.post('/api/payments', {
     config: { rateLimit: { max: 10, timeWindow: '1 minute' } }
   }, async (req, reply) => {
-    const auth = A.getAuthFromCookie(req);
+    const auth = await A.getActiveAuth(req);
     if (!auth) return reply.code(401).send({ error: 'unauthorized' });
     const { purpose, amount, scenarioId, idempotencyKey } = (req.body as any) || {};
     if (purpose !== 'TOPUP' && purpose !== 'SCENARIO') return reply.code(400).send({ error: 'bad_purpose' });
@@ -86,7 +86,7 @@ export async function paymentRoutes(app: FastifyInstance) {
   });
 
   app.get('/api/payments/:id', async (req, reply) => {
-    const auth = A.getAuthFromCookie(req);
+    const auth = await A.getActiveAuth(req);
     if (!auth) return reply.code(401).send({ error: 'unauthorized' });
     const { id } = req.params as any;
     let p = await prisma.payment.findFirst({ where: { id, userId: auth.uid } });
@@ -102,7 +102,7 @@ export async function paymentRoutes(app: FastifyInstance) {
   app.post('/api/scenarios/:id/buy', {
     config: { rateLimit: { max: 10, timeWindow: '1 minute' } }
   }, async (req, reply) => {
-    const auth = A.getAuthFromCookie(req);
+    const auth = await A.getActiveAuth(req);
     if (!auth) return reply.code(401).send({ error: 'unauthorized' });
     const { id } = req.params as any;
     if (!SCENARIOS.some(s => s.id === id)) return reply.code(404).send({ error: 'not_found' });

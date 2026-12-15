@@ -43,8 +43,16 @@ export async function accountRoutes(app: FastifyInstance) {
         consentIp: req.ip
       }
     });
-    A.setAuthCookie(reply, A.signToken({ uid: u.id, role: 'PLAYER' }));
+    A.issueAuthCookies(reply, u);
     return publicUser(u);
+  });
+
+  app.post('/api/auth/refresh', {
+    config: { rateLimit: { max: 60, timeWindow: '1 minute' } }
+  }, async (req, reply) => {
+    const auth = await A.refreshAuth(req, reply);
+    if (!auth) return reply.code(401).send({ error: 'unauthorized' });
+    return { ok: true, uid: auth.uid, role: auth.role };
   });
 
   app.post('/api/login', {
@@ -63,7 +71,7 @@ export async function accountRoutes(app: FastifyInstance) {
     if (user.expiresAt && user.expiresAt < new Date()) {
     return reply.code(403).send({ error: 'expired' });
     }
-    A.setAuthCookie(reply, A.signToken({ uid: user.id, role: user.role as any }));
+    A.issueAuthCookies(reply, user);
     return publicUser(user);
   });
 
@@ -73,7 +81,7 @@ export async function accountRoutes(app: FastifyInstance) {
   });
 
   app.get('/api/me', async (req, reply) => {
-    const auth = A.getAuthFromCookie(req);
+    const auth = await A.getActiveAuth(req);
     if (!auth) return reply.code(401).send({ error: 'unauthorized' });
     const u = await prisma.user.findUnique({ where: { id: auth.uid } });
     if (!u || !u.active) return reply.code(401).send({ error: 'unauthorized' });

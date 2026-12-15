@@ -547,9 +547,15 @@ export function attachSocket(io: Server) {
       let teamId: string | null = null;
       let isCaptain = false;
 
-      if (reconnectTeamId) {
+      if (reconnectTeamId && !s.joinKey) {
         const existing = s.teams.find(t => t.id === reconnectTeamId);
         if (existing) {
+          const legacyPlayer = (existing.players || []).find(
+            p => p.nickname.trim().toLowerCase() === nickname.trim().toLowerCase()
+          );
+          if (legacyPlayer?.token) {
+            return cb?.({ error: 'token_required' });
+          }
           teamId = existing.id;
           const player = ensurePlayerToken(existing, nickname, socket.id);
           isCaptain = existing.captainName === player.nickname;
@@ -583,21 +589,33 @@ export function attachSocket(io: Server) {
         }
       }
 
+      const nicknameKey = nickname.trim().toLowerCase();
+      const nicknameTaken = s.teams.some(t =>
+        (t.players || []).some(p => p.nickname.trim().toLowerCase() === nicknameKey)
+      );
+
       if (s.isCustom) {
-        const normalized = nickname.trim().toLowerCase();
-        const candidates = s.teams.filter(
-          t => t.captainName?.trim().toLowerCase() === normalized
-        );
+        // В новых сессиях (с joinKey) занятую команду/карточку можно
+        // продолжить только по playerToken. Без токена создаём новую команду.
+        const candidates = s.joinKey
+          ? []
+          : s.teams.filter(
+              t => t.captainName?.trim().toLowerCase() === nicknameKey
+            );
         const mine =
           candidates.find(t => t.suspectId) ||
           candidates.find(t => (s.eliminatedTeamIds || []).includes(t.id)) ||
           candidates[0];
         if (mine) {
+          if ((mine.players || []).some(p => p.token)) {
+            return cb?.({ error: 'token_required' });
+          }
           mine.captainId = socket.id;
           ensurePlayerToken(mine, nickname.trim(), socket.id);
           teamId = mine.id;
           isCaptain = false;
         } else if (s.phase === 'lobby' || s.phase === 'build') {
+          if (nicknameTaken) return cb?.({ error: 'name_taken' });
           const id = Math.random().toString(36).slice(2, 10);
           s.teams.push({
             id,
@@ -619,6 +637,7 @@ export function attachSocket(io: Server) {
         }
       } else if (wantCaptain) {
         if (s.teams.length >= 8) return cb?.({ error: 'too_many_teams' });
+        if (nicknameTaken) return cb?.({ error: 'name_taken' });
         // Защита от дубликата названия стола
         const wantedName = nickname.trim();
         const normalized = wantedName.toLowerCase();
@@ -653,6 +672,17 @@ export function attachSocket(io: Server) {
         // Нельзя переключаться после старта игры
         if (s.phase !== 'lobby' && s.phase !== 'build') {
           return cb?.({ error: 'game_started' });
+        }
+
+        if (nicknameTaken) {
+          if (s.joinKey) return cb?.({ error: 'name_taken' });
+          const hasToken = s.teams.some(t =>
+            (t.players || []).some(
+              p =>
+                p.nickname.trim().toLowerCase() === nicknameKey && !!p.token
+            )
+          );
+          if (hasToken) return cb?.({ error: 'token_required' });
         }
 
         let t = targetTeamId

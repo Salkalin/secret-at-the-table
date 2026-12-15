@@ -36,6 +36,7 @@ model User {
   balance      Int           @default(0)
   consentAt    DateTime?
   consentIp    String?
+  tokenVersion Int           @default(0)
   active       Boolean       @default(true)
   createdAt    DateTime      @default(now())
   expiresAt    DateTime?                                    

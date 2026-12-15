@@ -27,6 +27,8 @@ async function activeUser(auth: A.JwtPayload | null) {
   const user = await prisma.user.findUnique({ where: { id: auth.uid } });
   if (!user || !user.active) return null;
   if (user.expiresAt && user.expiresAt < new Date()) return null;
+  if (typeof auth.ver !== 'number' || auth.ver !== user.tokenVersion) return null;
+  if (user.role !== auth.role) return null;
   return user;
 }
 
@@ -213,7 +215,10 @@ export async function routes(app: FastifyInstance) {
     const { id } = req.params as any;
     const u = await prisma.user.findUnique({ where: { id } });
     if (!u) return reply.code(404).send({ error: 'not_found' });
-    await prisma.user.update({ where: { id }, data: { active: !u.active } });
+    await prisma.user.update({
+      where: { id },
+      data: { active: !u.active, tokenVersion: { increment: 1 } }
+    });
     return { ok: true, active: !u.active };
   });
 
@@ -227,7 +232,7 @@ export async function routes(app: FastifyInstance) {
 
     const sessionsCount = await prisma.gameSession.count({ where: { hostId: id } });
     if (sessionsCount > 0) {
-      await prisma.user.update({ where: { id }, data: { active: false } });
+      await prisma.user.update({ where: { id }, data: { active: false, tokenVersion: { increment: 1 } } });
       return { ok: true, softDeleted: true };
     }
 
@@ -236,7 +241,7 @@ export async function routes(app: FastifyInstance) {
       return { ok: true };
     } catch {
       // FK Restrict (payments, purchases) — soft-delete
-      await prisma.user.update({ where: { id }, data: { active: false } });
+      await prisma.user.update({ where: { id }, data: { active: false, tokenVersion: { increment: 1 } } });
       return { ok: true, softDeleted: true };
     }
   });
@@ -579,6 +584,7 @@ app.delete('/api/admin/scenarios/:id', async (req, reply) => {
 
     if (password) {
       data.password = await A.hashPassword(password);
+      data.tokenVersion = { increment: 1 };
     }
 
     await prisma.user.update({ where: { id }, data });
