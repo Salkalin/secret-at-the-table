@@ -3,13 +3,14 @@ import { randomBytes } from 'node:crypto';
 import { prisma } from './db.js';
 import * as A from './auth.js';
 import * as E from './engine.js';
-import { setSession, getSession } from './socket.js';
+import { setSession, getSession } from './realtime.js';
 import { SCENARIOS } from './scenarios.js';
 import { accountRoutes } from './account.js';
 import { paymentRoutes } from './payments/routes.js';
 import { getScenarioPrice } from './payments/catalog.js';
 import { getAllScenariosMerged, getScenarioMerged } from './scenarios-merge.js';
 import { log } from './log.js';
+import { toTsObject } from './scenario-ts.js';
 
 const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 const FREE_SCENARIOS = new Set(['dinner']);
@@ -754,51 +755,6 @@ app.get('/api/admin/scenarios/:id/flush', async (req, reply) => {
  * Сериализует объект в TS-код с отступами и правильным экранированием.
  * Сохраняет порядок ключей, как в объекте.
  */
-function toTsString(value: string): string {
-  // Многострочные строки (>200 символов или с \n) — через template literal,
-  // чтобы не было гигантской однострочной простыни с \n
-  const hasNewlines = value.includes('\n');
-  const isLong = value.length > 200;
-
-  if (hasNewlines || isLong) {
-    // Экранируем только обратные кавычки и ${, чтобы не сломать template literal
-    const escaped = value
-      .replace(/\\/g, '\\\\')
-      .replace(/`/g, '\\`')
-      .replace(/\$\{/g, '\\${');
-    return `\`${escaped}\``;
-  }
-
-  // Короткие строки — обычные одинарные кавычки
-  return `'${value.replace(/\\/g, '\\\\').replace(/'/g, "\\'").replace(/\n/g, '\\n')}'`;
-}
-
-function toTsObject(value: any, indent: number): string {
-  const pad = ' '.repeat(indent);
-  const padInner = ' '.repeat(indent + 2);
-
-  if (value === null) return 'null';
-  if (typeof value === 'string') return toTsString(value);
-  if (typeof value === 'number' || typeof value === 'boolean') return String(value);
-
-  if (Array.isArray(value)) {
-    if (value.length === 0) return '[]';
-    const items = value.map(v => padInner + toTsObject(v, indent + 2)).join(',\n');
-    return `[\n${items}\n${pad}]`;
-  }
-
-  if (typeof value === 'object') {
-    const keys = Object.keys(value);
-    if (keys.length === 0) return '{}';
-    const lines = keys.map(k => {
-      const key = /^[a-zA-Z_$][a-zA-Z0-9_$]*$/.test(k) ? k : `'${k}'`;
-      return `${padInner}${key}: ${toTsObject(value[k], indent + 2)}`;
-    });
-    return `{\n${lines.join(',\n')}\n${pad}}`;
-  }
-
-  return 'undefined';
-}
 
   app.get('/api/scenarios', async (req) => {
     const user = await activeUser(req);

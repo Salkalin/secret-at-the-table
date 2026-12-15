@@ -11,7 +11,8 @@ import { prisma } from './db.js';
 import * as A from './auth.js';
 import * as E from './engine.js';
 import { routes } from './routes.js';
-import { attachSocket, getRuntimeStats } from './socket.js';
+import { attachSocket } from './socket.js';
+import { getRuntimeStats } from './realtime.js';
 import { duplicateRedis, getRedis, redisEnabled } from './redis.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
