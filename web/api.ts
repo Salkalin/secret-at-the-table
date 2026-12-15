@@ -48,7 +48,9 @@ export async function api<T>(url: string, opts: RequestInit = {}): Promise<T> {
 
   if (!res.ok) {
     const err = await res.json().catch(() => ({}));
-    throw new Error((err as any).error || 'error');
+    const error: any = new Error((err as any).error || 'error');
+    error.data = err;
+    throw error;
   }
 
   return res.json();

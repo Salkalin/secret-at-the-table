@@ -34,4 +34,12 @@ test('вход админа открывает админ-панель', async (
 
   await expect(page).toHaveURL(/\/admin$/);
   await expect(page.getByRole('heading', { name: 'Админ-панель' })).toBeVisible();
+
+  // Понятная ошибка при попытке создать ведущего с занятым email.
+  await page.getByPlaceholder('Email').first().fill(email);
+  await page.getByPlaceholder('Пароль').first().fill('test-pass-123');
+  await page.getByRole('button', { name: 'Создать', exact: true }).click();
+  await expect(
+    page.getByText('Этот email уже занят аккаунтом администратора')
+  ).toBeVisible();
 });

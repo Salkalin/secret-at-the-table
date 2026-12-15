@@ -92,6 +92,50 @@ function TabBtn({ active, onClick, children }: any) {
 // HOSTS (unchanged)
 // ============================================================
 
+function hostErrorMessage(e: any): string {
+  const code = e?.message || '';
+  const d = e?.data || {};
+  switch (code) {
+    case 'exists':
+    case 'email_taken': {
+      if (d.role === 'ADMIN') {
+        return 'Этот email уже занят аккаунтом администратора. Укажите другой адрес.';
+      }
+      if (d.role === 'PLAYER') {
+        return 'Этот email уже зарегистрирован как игрок. Укажите другой адрес.';
+      }
+      if (d.active === false) {
+        return 'Этот email уже занят заблокированным ведущим. Найдите его в списке ниже и нажмите «Разблокировать».';
+      }
+      if (d.role === 'HOST') {
+        return 'Этот email уже занят другим ведущим. Укажите другой адрес или отредактируйте существующего в списке ниже.';
+      }
+      return 'Пользователь с таким email уже существует.';
+    }
+    case 'missing':
+    case 'missing_email':
+      return 'Укажите email ведущего.';
+    case 'missing_password':
+      return 'Укажите пароль (от 8 до 128 символов).';
+    case 'bad_email':
+      return 'Некорректный email. Пример: host@example.com';
+    case 'weak_password':
+      return 'Пароль должен содержать от 8 до 128 символов.';
+    case 'bad_expires':
+      return 'Некорректная дата окончания действия аккаунта.';
+    case 'bad_field':
+      return `Слишком длинное значение в поле «${d.label || d.field || 'поле'}» (максимум ${d.max || '?'} символов).`;
+    case 'not_a_host':
+      return 'Редактировать можно только аккаунты ведущих.';
+    case 'unauthorized':
+      return 'Сессия истекла — войдите заново.';
+    case 'not_found':
+      return 'Аккаунт не найден — возможно, он уже удалён.';
+    default:
+      return 'Не удалось сохранить изменения. Попробуйте ещё раз.';
+  }
+}
+
 function HostsTab() {
   const [hosts, setHosts] = useState<Host[]>([]);
   const [form, setForm] = useState({
@@ -99,6 +143,7 @@ function HostsTab() {
     expiresAt: '', description: '', phone: '', address: ''
   });
   const [msg, setMsg] = useState('');
+  const [errMsg, setErrMsg] = useState('');
   const [editing, setEditing] = useState<Host | null>(null);
   const [editForm, setEditForm] = useState({
     email: '', password: '', firstName: '', lastName: '',
@@ -113,6 +158,7 @@ function HostsTab() {
   async function create(e: React.FormEvent) {
     e.preventDefault();
     setMsg('');
+    setErrMsg('');
     try {
       await api('/api/admin/hosts', {
         method: 'POST',
@@ -134,29 +180,37 @@ function HostsTab() {
       setMsg('Ведущий создан');
       load();
     } catch (e: any) {
-      setMsg('Ошибка: ' + e.message);
+      setErrMsg(hostErrorMessage(e));
     }
   }
 
   async function toggle(id: string) {
-    await api(`/api/admin/hosts/${id}/toggle`, { method: 'POST' });
-    load();
+    setErrMsg('');
+    try {
+      await api(`/api/admin/hosts/${id}/toggle`, { method: 'POST' });
+      load();
+    } catch (e: any) {
+      setErrMsg(hostErrorMessage(e));
+    }
   }
 
   async function remove(id: string, email: string) {
     if (!confirm(`Удалить аккаунт «${email}»?\nЕсли у него есть сессии или платежи — он будет деактивирован.`)) return;
+    setErrMsg('');
     try {
       const r = await api<any>(`/api/admin/hosts/${id}`, { method: 'DELETE' });
       setMsg(r?.softDeleted ? 'Аккаунт деактивирован (есть связанные данные)' : 'Аккаунт удалён');
       load();
     } catch (e: any) {
-      setMsg('Ошибка: ' + e.message);
+      setErrMsg(hostErrorMessage(e));
     }
   }
 
-    async function saveEdit(e: React.FormEvent) {
+  async function saveEdit(e: React.FormEvent) {
     e.preventDefault();
     if (!editing) return;
+    setMsg('');
+    setErrMsg('');
     try {
       await api(`/api/admin/hosts/${editing.id}`, {
         method: 'PATCH',
@@ -175,7 +229,7 @@ function HostsTab() {
       setMsg('Сохранено');
       load();
     } catch (e: any) {
-      setMsg('Ошибка: ' + e.message);
+      setErrMsg(hostErrorMessage(e));
     }
   }
 
@@ -213,7 +267,12 @@ function HostsTab() {
           <Input placeholder="Телефон" value={form.phone} onChange={(e: any) => setForm({ ...form, phone: e.target.value })} />
           <Input placeholder="Адрес" value={form.address} onChange={(e: any) => setForm({ ...form, address: e.target.value })} />
           <PrimaryBtn type="submit">Создать</PrimaryBtn>
-          {msg && <div className="text-sm text-muted">{msg}</div>}
+          {msg && <div className="text-sm text-green-400">{msg}</div>}
+          {errMsg && (
+            <div className="text-sm text-red-400 border border-red-500/30 bg-red-500/10 rounded-lg px-3 py-2">
+              {errMsg}
+            </div>
+          )}
         </form>
       </Card>
 
@@ -266,6 +325,8 @@ function HostsTab() {
                     </span>
                     <Btn onClick={() => {
                       setEditing(h);
+                      setErrMsg('');
+                      setMsg('');
                       setEditForm({
                         email: h.email,
                         password: '',
@@ -293,12 +354,12 @@ function HostsTab() {
       {editing && (
         <div
           className="fixed inset-0 z-50 bg-black/70 flex items-center justify-center p-4 overflow-y-auto"
-          onClick={(e) => { if (e.target === e.currentTarget) setEditing(null); }}
+          onClick={(e) => { if (e.target === e.currentTarget) { setEditing(null); setErrMsg(''); } }}
         >
           <div className="bg-panel border border-line rounded-2xl p-6 max-w-lg w-full my-8">
             <div className="flex justify-between items-center mb-4">
               <h3 className="text-xl font-serif">Редактировать ведущего</h3>
-              <button onClick={() => setEditing(null)} className="text-muted hover:text-text text-2xl leading-none">×</button>
+              <button onClick={() => { setEditing(null); setErrMsg(''); }} className="text-muted hover:text-text text-2xl leading-none">×</button>
             </div>
 
             <form onSubmit={saveEdit} className="space-y-3">
@@ -326,8 +387,14 @@ function HostsTab() {
               <Input placeholder="Телефон" value={editForm.phone} onChange={(e: any) => setEditForm({ ...editForm, phone: e.target.value })} />
               <Input placeholder="Адрес" value={editForm.address} onChange={(e: any) => setEditForm({ ...editForm, address: e.target.value })} />
 
+              {errMsg && (
+                <div className="text-sm text-red-400 border border-red-500/30 bg-red-500/10 rounded-lg px-3 py-2">
+                  {errMsg}
+                </div>
+              )}
+
               <div className="flex gap-2 justify-end pt-2">
-                <Btn type="button" onClick={() => setEditing(null)}>Отмена</Btn>
+                <Btn type="button" onClick={() => { setEditing(null); setErrMsg(''); }}>Отмена</Btn>
                 <PrimaryBtn type="submit">Сохранить</PrimaryBtn>
               </div>
             </form>

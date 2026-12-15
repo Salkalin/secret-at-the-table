@@ -12,6 +12,85 @@ import { getAllScenariosMerged, getScenarioMerged } from './scenarios-merge.js';
 
 const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 const FREE_SCENARIOS = new Set(['dinner']);
+const HOST_FIELD_LIMITS: Record<string, number> = {
+  firstName: 60,
+  lastName: 60,
+  description: 200,
+  phone: 30,
+  address: 200
+};
+const HOST_FIELD_LABELS: Record<string, string> = {
+  firstName: 'Имя',
+  lastName: 'Фамилия',
+  description: 'Описание',
+  phone: 'Телефон',
+  address: 'Адрес'
+};
+
+function parseHostBody(body: any, mode: 'create' | 'patch') {
+  const b = body || {};
+
+  let email: string | undefined;
+  if (mode === 'create' || b.email !== undefined) {
+    email = typeof b.email === 'string' ? b.email.trim().toLowerCase() : '';
+    if (!email) return { error: 'missing_email' };
+    if (!EMAIL_RE.test(email) || email.length > 254) return { error: 'bad_email' };
+  }
+
+  let password: string | undefined;
+  const rawPass = b.password;
+  if (mode === 'create') {
+    if (typeof rawPass !== 'string' || rawPass.length === 0) {
+      return { error: 'missing_password' };
+    }
+    if (rawPass.length < 8 || rawPass.length > 128) {
+      return { error: 'weak_password' };
+    }
+    password = rawPass;
+  } else if (rawPass !== undefined && rawPass !== '') {
+    if (typeof rawPass !== 'string' || rawPass.length < 8 || rawPass.length > 128) {
+      return { error: 'weak_password' };
+    }
+    password = rawPass;
+  }
+
+  const data: any = {};
+  if (email !== undefined) data.email = email;
+  if (password !== undefined) data.password = password;
+
+  for (const [field, max] of Object.entries(HOST_FIELD_LIMITS)) {
+    if (b[field] === undefined) continue;
+    if (b[field] === null) {
+      data[field] = null;
+      continue;
+    }
+    if (typeof b[field] !== 'string') {
+      return { error: 'bad_field', field };
+    }
+    const value = b[field].trim();
+    if (value.length > max) {
+      return {
+        error: 'bad_field',
+        field,
+        label: HOST_FIELD_LABELS[field] || field,
+        max
+      };
+    }
+    data[field] = value || null;
+  }
+
+  if (b.expiresAt !== undefined) {
+    if (b.expiresAt === null || b.expiresAt === '') {
+      data.expiresAt = null;
+    } else {
+      const d = new Date(b.expiresAt);
+      if (Number.isNaN(d.getTime())) return { error: 'bad_expires' };
+      data.expiresAt = d;
+    }
+  }
+
+  return { data };
+}
 const FULL_ACCESS_EMAILS = new Set(
   (process.env.FULL_ACCESS_EMAILS || '')
     .split(',')
@@ -176,35 +255,31 @@ export async function routes(app: FastifyInstance) {
 
   app.post('/api/admin/hosts', async (req, reply) => {
     if (!(await requireAdmin(req, reply))) return;
-    const {
-      email: rawEmail,
-      password,
-      firstName, lastName, expiresAt, description, phone, address
-    } = (req.body as any) || {};
-    const email = typeof rawEmail === 'string' ? rawEmail.trim().toLowerCase() : '';
-    if (!email || !password) return reply.code(400).send({ error: 'missing' });
-    if (!EMAIL_RE.test(email) || email.length > 254) {
-      return reply.code(400).send({ error: 'bad_email' });
-    }
-    if (typeof password !== 'string' || password.length < 8 || password.length > 128) {
-      return reply.code(400).send({ error: 'weak_password' });
+    const parsed = parseHostBody(req.body, 'create');
+    if (parsed.error) return reply.code(400).send(parsed);
+    const data = parsed.data;
+
+    const exists = await prisma.user.findUnique({ where: { email: data.email } });
+    if (exists) {
+      return reply.code(409).send({
+        error: 'exists',
+        role: exists.role,
+        active: exists.active
+      });
     }
 
-    const exists = await prisma.user.findUnique({ where: { email } });
-    if (exists) return reply.code(409).send({ error: 'exists' });
-
-    const hash = await A.hashPassword(password);
+    const hash = await A.hashPassword(data.password);
     const u = await prisma.user.create({
       data: {
-        email,
+        email: data.email,
         password: hash,
         role: 'HOST',
-        firstName: firstName || null,
-        lastName: lastName || null,
-        expiresAt: expiresAt ? new Date(expiresAt) : null,
-        description: description || null,
-        phone: phone || null,
-        address: address || null
+        firstName: data.firstName ?? null,
+        lastName: data.lastName ?? null,
+        expiresAt: data.expiresAt ?? null,
+        description: data.description ?? null,
+        phone: data.phone ?? null,
+        address: data.address ?? null
       }
     });
     return { id: u.id, email: u.email };
@@ -545,49 +620,38 @@ app.delete('/api/admin/scenarios/:id', async (req, reply) => {
   app.patch('/api/admin/hosts/:id', async (req, reply) => {
     if (!(await requireAdmin(req, reply))) return;
     const { id } = req.params as any;
-    const {
-      email: rawEmail, password, firstName, lastName,
-      expiresAt, description, phone, address
-    } = (req.body as any) || {};
-    const email = rawEmail === undefined
-      ? undefined
-      : String(rawEmail).trim().toLowerCase();
+    const parsed = parseHostBody(req.body, 'patch');
+    if (parsed.error) return reply.code(400).send(parsed);
+    const data = parsed.data;
 
     const u = await prisma.user.findUnique({ where: { id } });
     if (!u) return reply.code(404).send({ error: 'not_found' });
     if (u.role !== 'HOST') return reply.code(400).send({ error: 'not_a_host' });
 
-    if (email !== undefined && (!EMAIL_RE.test(email) || email.length > 254)) {
-      return reply.code(400).send({ error: 'bad_email' });
-    }
-    if (password !== undefined && password !== '') {
-      if (typeof password !== 'string' || password.length < 8 || password.length > 128) {
-        return reply.code(400).send({ error: 'weak_password' });
+    // если меняется email — проверить уникальность
+    if (data.email && data.email !== u.email) {
+      const exists = await prisma.user.findUnique({ where: { email: data.email } });
+      if (exists) {
+        return reply.code(409).send({
+          error: 'email_taken',
+          role: exists.role,
+          active: exists.active
+        });
       }
     }
 
-    // если меняется email — проверить уникальность
-    if (email && email !== u.email) {
-      const exists = await prisma.user.findUnique({ where: { email } });
-      if (exists) return reply.code(409).send({ error: 'email_taken' });
+    const update: any = {};
+    if (data.email) update.email = data.email;
+    for (const field of Object.keys(HOST_FIELD_LIMITS)) {
+      if (data[field] !== undefined) update[field] = data[field];
+    }
+    if (data.expiresAt !== undefined) update.expiresAt = data.expiresAt;
+    if (data.password) {
+      update.password = await A.hashPassword(data.password);
+      update.tokenVersion = { increment: 1 };
     }
 
-    const data: any = {
-      email: email || undefined,
-      firstName: firstName === undefined ? undefined : (firstName || null),
-      lastName: lastName === undefined ? undefined : (lastName || null),
-      expiresAt: expiresAt === undefined ? undefined : (expiresAt ? new Date(expiresAt) : null),
-      description: description === undefined ? undefined : (description || null),
-      phone: phone === undefined ? undefined : (phone || null),
-      address: address === undefined ? undefined : (address || null)
-    };
-
-    if (password) {
-      data.password = await A.hashPassword(password);
-      data.tokenVersion = { increment: 1 };
-    }
-
-    await prisma.user.update({ where: { id }, data });
+    await prisma.user.update({ where: { id }, data: update });
     return { ok: true };
   });
 
