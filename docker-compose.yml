@@ -2,6 +2,8 @@ services:
   db:
     image: postgres:16-alpine
     restart: unless-stopped
+    mem_limit: 512m
+    cpus: 1.0
     environment:
       POSTGRES_USER: mystery
       POSTGRES_PASSWORD: ${DB_PASSWORD:-mystery}
@@ -14,6 +16,30 @@ services:
       timeout: 3s
       retries: 10
 
+  redis:
+    image: redis:7-alpine
+    restart: unless-stopped
+    mem_limit: 256m
+    cpus: 0.5
+    command: ["redis-server", "--appendonly", "no", "--maxmemory", "200mb", "--maxmemory-policy", "allkeys-lru"]
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+  migrate:
+    build:
+      context: .
+      target: migrate
+    restart: "no"
+    depends_on:
+      db:
+        condition: service_healthy
+    environment:
+      DATABASE_URL: postgresql://mystery:${DB_PASSWORD:-mystery}@db:5432/mystery
+    command: ["./node_modules/.bin/prisma", "migrate", "deploy"]
+
   app:
     build:
       context: .
@@ -22,18 +48,29 @@ services:
         VITE_SENTRY_ENVIRONMENT: ${VITE_SENTRY_ENVIRONMENT:-production}
         VITE_SENTRY_TRACES_SAMPLE_RATE: ${VITE_SENTRY_TRACES_SAMPLE_RATE:-0}
     restart: unless-stopped
+    mem_limit: 512m
+    cpus: 1.0
     depends_on:
       db:
         condition: service_healthy
+      redis:
+        condition: service_healthy
+      migrate:
+        condition: service_completed_successfully
     environment:
       DATABASE_URL: postgresql://mystery:${DB_PASSWORD:-mystery}@db:5432/mystery
+      REDIS_URL: redis://redis:6379
       JWT_SECRET: ${JWT_SECRET:-please-change-me-in-production}
       ADMIN_EMAIL: ${ADMIN_EMAIL:-admin@example.com}
       ADMIN_PASSWORD: ${ADMIN_PASSWORD:-changeme123}
       PUBLIC_URL: ${PUBLIC_URL:-}
       COOKIE_SECURE: ${COOKIE_SECURE:-false}
+      CORS_ORIGINS: ${CORS_ORIGINS:-}
       FULL_ACCESS_EMAILS: ${FULL_ACCESS_EMAILS:-}
       SESSION_TTL_HOURS: ${SESSION_TTL_HOURS:-24}
+      SESSION_RETENTION_DAYS: ${SESSION_RETENTION_DAYS:-30}
+      GAME_LOG_RETENTION_DAYS: ${GAME_LOG_RETENTION_DAYS:-90}
+      MIN_ROUND_DURATION_SEC: ${MIN_ROUND_DURATION_SEC:-60}
       SENTRY_DSN: ${SENTRY_DSN:-}
       SENTRY_ENVIRONMENT: ${SENTRY_ENVIRONMENT:-production}
       SENTRY_TRACES_SAMPLE_RATE: ${SENTRY_TRACES_SAMPLE_RATE:-0}
@@ -51,6 +88,8 @@ services:
   caddy:
     image: caddy:2-alpine
     restart: unless-stopped
+    mem_limit: 128m
+    cpus: 0.5
     ports:
       - "80:80"
       - "443:443"
@@ -61,6 +100,27 @@ services:
     depends_on:
       app:
         condition: service_healthy
+
+  backup:
+    image: postgres:16-alpine
+    restart: unless-stopped
+    mem_limit: 128m
+    depends_on:
+      db:
+        condition: service_healthy
+    environment:
+      PGPASSWORD: ${DB_PASSWORD:-mystery}
+    volumes:
+      - ./backups:/backups
+    entrypoint:
+      - sh
+      - -c
+      - |
+        while true; do
+          pg_dump -h db -U mystery -d mystery -Fc > /backups/mystery-$$(date +%Y%m%d-%H%M%S).dump
+          find /backups -name 'mystery-*.dump' -type f -mtime +14 -delete
+          sleep 86400
+        done
 
 volumes:
   pgdata:

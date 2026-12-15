@@ -138,3 +138,23 @@ test('joinKey виден экрану/ведущему, но не игрокам
   assert.equal(JSON.stringify(host).includes('player-secret'), false);
   assert.equal(play.teams[0].players[0].token, undefined);
 });
+
+test('migrateState дополняет старое состояние полями текущей версии', () => {
+  const old: any = {
+    code: 'OLD',
+    scenarioId: 'dinner',
+    phase: 'story',
+    round: 2
+  };
+  const s = E.migrateState(old);
+  assert.equal(s.stateVersion, E.CURRENT_STATE_VERSION);
+  assert.equal(s.phase, 'story');
+  assert.equal(s.round, 2);
+  assert.ok((s.lastActivityAt || 0) > 0);
+  assert.deepEqual(s.teams, []);
+  assert.equal(E.isLegacyState(old), true);
+  assert.equal(
+    E.isLegacyState({ ...old, joinKey: 'j' }),
+    false
+  );
+});

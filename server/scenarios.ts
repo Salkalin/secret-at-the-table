@@ -48,6 +48,8 @@ export type Scenario = {
   rulesAudioUrl?: string;
   eliminationOrder?: string[];
   killerId?: string;
+  /** Дополнительные текстовые файлы, редактируемые в админке. */
+  _files?: Record<string, string>;
 };
 
 export const SCENARIOS: Scenario[] = [

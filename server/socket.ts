@@ -2,35 +2,74 @@ import { Server } from 'socket.io';
 import { randomBytes, timingSafeEqual } from 'node:crypto';
 import { prisma } from './db.js';
 import * as E from './engine.js';
-import { log } from './routes.js';
+import { log } from './log.js';
+import {
+  acquireLock,
+  deleteCachedSession,
+  getCachedSession,
+  redisEnabled,
+  releaseLock,
+  setCachedSession
+} from './redis.js';
 
 const sessions = new Map<string, E.GameState>();
 const clueTimers = new Map<string, NodeJS.Timeout>();
 const votingTimers = new Map<string, NodeJS.Timeout>();
+let connectedSockets = 0;
 
 const VOTING_SECONDS = 60;
 const SESSION_TTL_MS =
   Math.max(1, Number(process.env.SESSION_TTL_HOURS || 24)) * 60 * 60 * 1000;
+const SESSION_TTL_SEC = Math.floor(SESSION_TTL_MS / 1000);
 const LOG_RETENTION_DAYS = Math.max(
   0,
-  Number(process.env.GAME_LOG_RETENTION_DAYS || 0)
+  Number(process.env.GAME_LOG_RETENTION_DAYS ?? 90)
+);
+const SESSION_RETENTION_DAYS = Math.max(
+  0,
+  Number(process.env.SESSION_RETENTION_DAYS ?? 30)
 );
 
 let sweeperStarted = false;
-let lastLogCleanup = 0;
+let lastMaintenance = 0;
 
 const touch = (s: E.GameState) => {
   s.lastActivityAt = Date.now();
 };
 
+/** Не храним полный IP в игровых логах (только подсеть). */
+function maskIp(ip?: string): string | null {
+  if (!ip) return null;
+  if (ip.includes('.')) {
+    const p = ip.split('.');
+    return p.length === 4 ? `${p[0]}.${p[1]}.${p[2]}.0` : ip;
+  }
+  if (ip.includes(':')) {
+    return ip.split(':').slice(0, 4).join(':') + ':*';
+  }
+  return ip;
+}
+
 async function loadSession(code: string): Promise<E.GameState | null> {
-  const cached = sessions.get(code);
-  if (cached) return cached;
+  if (redisEnabled) {
+    const cached = await getCachedSession(code);
+    if (cached) {
+      sessions.set(code, cached);
+      return cached;
+    }
+  } else {
+    const cached = sessions.get(code);
+    if (cached) return cached;
+  }
+
   const dbS = await prisma.gameSession.findUnique({ where: { code } });
-  if (!dbS?.state) return null;
-  const s = dbS.state as unknown as E.GameState;
-  s.lastActivityAt = s.lastActivityAt || Date.now();
+  if (!dbS?.state || dbS.status === 'CLOSED') {
+    sessions.delete(code);
+    return null;
+  }
+  const s = E.migrateState(dbS.state as unknown as E.GameState);
   sessions.set(code, s);
+  if (redisEnabled) await setCachedSession(code, s, SESSION_TTL_SEC);
   return s;
 }
 
@@ -151,17 +190,18 @@ async function persistState(code: string, ns: E.GameState) {
     if (ns.phase === 'end') {
       await prisma.gameSession.update({
         where: { code },
-        data: { status: 'finished', endedAt: new Date(), state: ns as any }
+        data: { status: 'FINISHED', endedAt: new Date(), state: ns as any }
       });
     } else {
       await prisma.gameSession.update({
         where: { code },
-        data: { state: ns as any, status: ns.phase === 'lobby' ? 'lobby' : 'playing' }
+        data: { state: ns as any, status: ns.phase === 'lobby' ? 'LOBBY' : 'PLAYING' }
       });
     }
   } catch (e) {
     console.error('[persist] db update failed', e);
   }
+  if (redisEnabled) await setCachedSession(code, ns, SESSION_TTL_SEC);
 }
 
 async function dbSessionId(code: string): Promise<string | null> {
@@ -206,6 +246,8 @@ function startClueTimer(io: Server, code: string) {
   if (!s0 || s0.phase !== 'discussion') return;
 
   const timer = setInterval(async () => {
+    const lock = await acquireLock(`clue:${code}`, 2500);
+    if (!lock) return;
     try {
       const s = await loadSession(code);
       if (!s || s.phase !== 'discussion' || !s.roundStartedAt) {
@@ -259,6 +301,8 @@ function startClueTimer(io: Server, code: string) {
       }
     } catch (e) {
       console.error('[timer] discussion tick failed', e);
+    } finally {
+      await releaseLock(`clue:${code}`, lock);
     }
   }, 1000);
 
@@ -273,6 +317,8 @@ function startVotingTimer(io: Server, code: string) {
   const delay = Math.max(0, VOTING_SECONDS * 1000 - elapsed);
 
   const t = setTimeout(async () => {
+    const lock = await acquireLock(`voting:${code}`, 5000);
+    if (!lock) return;
     try {
       const s = await loadSession(code);
       if (!s || s.phase !== 'voting' || s.isDemo) return;
@@ -297,6 +343,8 @@ function startVotingTimer(io: Server, code: string) {
       broadcastState(io, code, ns);
     } catch (e) {
       console.error('[timer] voting tick failed', e);
+    } finally {
+      await releaseLock(`voting:${code}`, lock);
     }
   }, delay);
 
@@ -327,29 +375,45 @@ function startSessionSweeper() {
       stopClueTimer(code);
       stopVotingTimer(code);
       sessions.delete(code);
+      if (redisEnabled) await deleteCachedSession(code);
       try {
         await prisma.gameSession.updateMany({
-          where: { code, status: { in: ['lobby', 'playing'] } },
-          data: { status: 'closed', endedAt: new Date() }
+          where: { code, status: { in: ['LOBBY', 'PLAYING'] } },
+          data: { status: 'CLOSED', endedAt: new Date() }
         });
       } catch (e) {
         console.error('[sessions] close failed', code, e);
       }
     }
 
-    // Ретенция логов: удаляем только если явно включена через env.
-    if (LOG_RETENTION_DAYS > 0 && now - lastLogCleanup > 24 * 60 * 60 * 1000) {
-      lastLogCleanup = now;
+    // Ежедневная ретенция: логи, закрытые сессии и истёкшие refresh-сессии.
+    if (now - lastMaintenance > 24 * 60 * 60 * 1000) {
+      lastMaintenance = now;
       try {
-        await prisma.gameLog.deleteMany({
-          where: {
-            createdAt: {
-              lt: new Date(now - LOG_RETENTION_DAYS * 24 * 60 * 60 * 1000)
+        if (LOG_RETENTION_DAYS > 0) {
+          await prisma.gameLog.deleteMany({
+            where: {
+              createdAt: {
+                lt: new Date(now - LOG_RETENTION_DAYS * 24 * 60 * 60 * 1000)
+              }
             }
-          }
+          });
+        }
+        if (SESSION_RETENTION_DAYS > 0) {
+          await prisma.gameSession.deleteMany({
+            where: {
+              status: 'CLOSED',
+              endedAt: {
+                lt: new Date(now - SESSION_RETENTION_DAYS * 24 * 60 * 60 * 1000)
+              }
+            }
+          });
+        }
+        await prisma.refreshSession.deleteMany({
+          where: { expiresAt: { lt: new Date(now) } }
         });
       } catch (e) {
-        console.error('[logs] retention cleanup failed', e);
+        console.error('[maintenance] retention cleanup failed', e);
       }
     }
   }, 5 * 60 * 1000);
@@ -363,6 +427,7 @@ function startSessionSweeper() {
 export function attachSocket(io: Server) {
   startSessionSweeper();
   io.on('connection', socket => {
+    connectedSockets += 1;
     console.log('[socket] connected', socket.id);
 
     // Ограничиваем поток служебных событий от одного сокета.
@@ -421,7 +486,7 @@ export function attachSocket(io: Server) {
             isHost,
             hostClaimedNow: claimed,
             userAgent: (socket.handshake.headers['user-agent'] || '').slice(0, 120),
-            ip: socket.handshake.address
+            ip: maskIp(socket.handshake.address)
           }
         });
       }
@@ -942,6 +1007,7 @@ export function attachSocket(io: Server) {
       stopClueTimer(code);
       stopVotingTimer(code);
       sessions.delete(code);
+      if (redisEnabled) await deleteCachedSession(code);
 
       const dbS = await prisma.gameSession.findUnique({ where: { code } });
       if (dbS) {
@@ -960,7 +1026,7 @@ export function attachSocket(io: Server) {
         });
         await prisma.gameSession.update({
           where: { code },
-          data: { status: 'closed', endedAt: new Date(), state: s as any }
+          data: { status: 'CLOSED', endedAt: new Date(), state: s as any }
         });
       }
 
@@ -1150,7 +1216,7 @@ export function attachSocket(io: Server) {
         s.totalRounds = Math.max(1, Math.min(5, Math.floor(totalRounds)));
       }
       if (typeof roundDurationSec === 'number') {
-        s.roundDurationSec = Math.max(60, Math.min(1800, Math.floor(roundDurationSec)));
+        s.roundDurationSec = Math.max(E.MIN_ROUND_DURATION_SEC, Math.min(1800, Math.floor(roundDurationSec)));
       }
 
       const dbS = await prisma.gameSession.findUnique({ where: { code } });
@@ -1311,6 +1377,7 @@ export function attachSocket(io: Server) {
     // ============================================================
 
     socket.on('disconnect', () => {
+      connectedSockets = Math.max(0, connectedSockets - 1);
       console.log('[socket] disconnected', socket.id);
       // не удаляем игрока — он может переподключиться по nickname
     });
@@ -1327,4 +1394,14 @@ export function getSession(code: string) {
 
 export function setSession(code: string, s: E.GameState) {
   sessions.set(code, s);
+}
+
+export function getRuntimeStats() {
+  return {
+    sessions: sessions.size,
+    clueTimers: clueTimers.size,
+    votingTimers: votingTimers.size,
+    connectedSockets,
+    redis: redisEnabled
+  };
 }

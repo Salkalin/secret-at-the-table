@@ -1,5 +1,5 @@
 import { lazy, Suspense, useState } from 'react';
-import { Routes, Route, useLocation, Navigate } from 'react-router-dom';
+import { Routes, Route, useLocation } from 'react-router-dom';
 import RainBackground from './RainBackground';
 import ThunderSound from './ThunderSound';
 
@@ -30,7 +30,6 @@ export default function App() {
         <Suspense fallback={<Loading />}>
           <Routes>
             <Route path="/" element={<Landing />} />
-            <Route path="/login" element={<Navigate to="/" replace />} />
             <Route path="/admin" element={<Admin />} />
             <Route path="/host" element={<Host />} />
             <Route path="/screen/:code" element={<Screen />} />

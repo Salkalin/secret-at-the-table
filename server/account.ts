@@ -43,7 +43,7 @@ export async function accountRoutes(app: FastifyInstance) {
         consentIp: req.ip
       }
     });
-    A.issueAuthCookies(reply, u);
+    await A.issueAuthSession(req, reply, u);
     return publicUser(u);
   });
 
@@ -56,7 +56,7 @@ export async function accountRoutes(app: FastifyInstance) {
   });
 
   app.post('/api/login', {
-    config: { rateLimit: { max: 10, timeWindow: '1 minute' } }
+    config: { rateLimit: { max: 20, timeWindow: '1 minute' } }
   }, async (req, reply) => {
     const b = (req.body as any) || {};
     const email = normEmail(b.email);
@@ -71,13 +71,35 @@ export async function accountRoutes(app: FastifyInstance) {
     if (user.expiresAt && user.expiresAt < new Date()) {
     return reply.code(403).send({ error: 'expired' });
     }
-    A.issueAuthCookies(reply, user);
+    await A.issueAuthSession(req, reply, user);
     return publicUser(user);
   });
 
-  app.post('/api/logout', async (_req, reply) => {
-    A.clearAuthCookie(reply);
+  app.post('/api/logout', async (req, reply) => {
+    await A.logout(req, reply);
     return { ok: true };
+  });
+
+  app.post('/api/auth/logout-all', async (req, reply) => {
+    await A.logoutAll(req, reply);
+    return { ok: true };
+  });
+
+  app.post('/api/auth/change-password', {
+    config: { rateLimit: { max: 5, timeWindow: '1 minute' } }
+  }, async (req, reply) => {
+    const b = (req.body as any) || {};
+    const result = await A.changePassword(
+      req,
+      reply,
+      typeof b.currentPassword === 'string' ? b.currentPassword : '',
+      typeof b.newPassword === 'string' ? b.newPassword : ''
+    );
+    if ('error' in result) {
+      const code = result.error === 'unauthorized' ? 401 : 400;
+      return reply.code(code).send({ error: result.error });
+    }
+    return result;
   });
 
   app.get('/api/me', async (req, reply) => {

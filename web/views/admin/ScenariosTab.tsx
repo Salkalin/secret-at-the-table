@@ -22,6 +22,9 @@ export function ScenariosTab() {
   const [saving, setSaving] = useState(false);
   const [msg, setMsg] = useState('');
   const [pendingSelect, setPendingSelect] = useState<string | null>(null);
+  const [previewOpen, setPreviewOpen] = useState(false);
+  const [historyOpen, setHistoryOpen] = useState(false);
+  const [history, setHistory] = useState<any[]>([]);
 
   const dirty = useMemo(() => {
     if (!scenario || !originalSnapshot) return false;
@@ -135,6 +138,40 @@ export function ScenariosTab() {
     }
   }
 
+  async function openHistory() {
+    if (!selectedId) return;
+    try {
+      const list = await api<any[]>(`/api/admin/scenarios/${selectedId}/history`);
+      setHistory(list);
+      setHistoryOpen(true);
+    } catch (e: any) {
+      setMsg('Ошибка: ' + (e?.message || 'не удалось загрузить историю'));
+    }
+  }
+
+  async function restoreHistory(item: any) {
+    if (!selectedId) return;
+    if (!confirm('Восстановить эту версию сценария?')) return;
+    try {
+      await api(`/api/admin/scenarios/${selectedId}`, {
+        method: 'POST',
+        body: JSON.stringify({ data: item.data })
+      });
+      const r = await api<{ scenario: any; hasEdit: boolean }>(
+        `/api/admin/scenarios/${selectedId}`
+      );
+      const copy = JSON.parse(JSON.stringify(r.scenario));
+      setScenario(copy);
+      setOriginalSnapshot(JSON.stringify(copy));
+      setHasEdit(r.hasEdit);
+      setHistoryOpen(false);
+      setMsg('Версия восстановлена');
+      loadList();
+    } catch (e: any) {
+      setMsg('Ошибка: ' + (e?.message || 'не удалось восстановить версию'));
+    }
+  }
+
   return (
     <div className="grid grid-cols-1 lg:grid-cols-[280px_1fr] gap-5">
       {/* Список */}
@@ -186,6 +223,8 @@ export function ScenariosTab() {
                 <span className="text-xs text-sky-400">● не сохранено</span>
               )}
               <div className="ml-auto flex gap-2 flex-wrap">
+                <Btn onClick={() => setPreviewOpen(true)}>Предпросмотр</Btn>
+                <Btn onClick={openHistory}>История</Btn>
                 <Btn onClick={copyJson} className="!bg-sky-500/20 !text-sky-300">
                   📋 Копировать JSON
                 </Btn>
@@ -231,6 +270,109 @@ export function ScenariosTab() {
                 Потерять и переключиться
               </PrimaryBtn>
             </div>
+          </div>
+        </div>
+      )}
+      {previewOpen && scenario && (
+        <div
+          className="fixed inset-0 z-50 bg-black/70 flex items-start justify-center p-4 overflow-y-auto"
+          onClick={e => {
+            if (e.target === e.currentTarget) setPreviewOpen(false);
+          }}
+        >
+          <div className="bg-panel border border-line rounded-2xl p-6 max-w-3xl w-full my-8 space-y-4">
+            <div className="flex justify-between items-start gap-4">
+              <div>
+                <h2 className="font-serif text-3xl">{scenario.title}</h2>
+                <div className="text-sm text-muted">{scenario.description}</div>
+                <div className="text-xs text-muted mt-1">
+                  {scenario.crime} · {scenario.victim} · {scenario.location}
+                </div>
+              </div>
+              <Btn onClick={() => setPreviewOpen(false)}>Закрыть</Btn>
+            </div>
+            <div>
+              <h3 className="font-semibold mb-2">Главы ({scenario.chapters?.length || 0})</h3>
+              <div className="space-y-2">
+                {(scenario.chapters || []).map((ch: any, i: number) => (
+                  <div key={i} className="border border-line rounded-lg p-3 text-sm">
+                    <b>
+                      Раунд {ch.round}: {ch.title || '—'}
+                    </b>
+                    <div className="text-muted italic">{ch.atmosphere}</div>
+                    <div className="mt-1 whitespace-pre-wrap">{ch.text}</div>
+                  </div>
+                ))}
+              </div>
+            </div>
+            <div>
+              <h3 className="font-semibold mb-2">
+                Подозреваемые ({scenario.suspects?.length || 0})
+              </h3>
+              <div className="grid md:grid-cols-2 gap-2">
+                {(scenario.suspects || []).map((s: any) => (
+                  <div key={s.id} className="border border-line rounded-lg p-3 text-sm">
+                    <b>
+                      {s.name} · {s.role}
+                    </b>
+                    {s.isGuilty && (
+                      <span className="ml-2 text-[10px] bg-red-500/20 text-red-300 px-1.5 py-0.5 rounded">
+                        убийца
+                      </span>
+                    )}
+                    <div className="text-muted">{s.description}</div>
+                    <div>Мотив: {s.motive}</div>
+                    <div>Алиби: {s.alibi}</div>
+                  </div>
+                ))}
+              </div>
+            </div>
+            <div>
+              <h3 className="font-semibold mb-2">Улики ({scenario.clues?.length || 0})</h3>
+              <div className="space-y-1 text-sm">
+                {(scenario.clues || []).map((c: any, i: number) => (
+                  <div key={i} className="border border-line rounded-lg p-2">
+                    <b>
+                      [R{c.round}] {c.name}
+                    </b>{' '}
+                    <span className="text-muted">{c.desc}</span>
+                  </div>
+                ))}
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {historyOpen && (
+        <div
+          className="fixed inset-0 z-50 bg-black/70 flex items-start justify-center p-4 overflow-y-auto"
+          onClick={e => {
+            if (e.target === e.currentTarget) setHistoryOpen(false);
+          }}
+        >
+          <div className="bg-panel border border-line rounded-2xl p-6 max-w-xl w-full my-8 space-y-3">
+            <div className="flex justify-between items-center">
+              <h2 className="font-serif text-2xl">История версий</h2>
+              <Btn onClick={() => setHistoryOpen(false)}>Закрыть</Btn>
+            </div>
+            {history.length === 0 && (
+              <div className="text-sm text-muted">Сохранённых версий пока нет.</div>
+            )}
+            {history.map(h => (
+              <div
+                key={h.id}
+                className="border border-line rounded-lg p-3 flex justify-between items-center gap-3"
+              >
+                <div className="text-sm">
+                  <div>{new Date(h.createdAt).toLocaleString('ru')}</div>
+                  <div className="text-xs text-muted">
+                    {h.data?.title || '—'} · {h.data?.suspects?.length || 0} подозреваемых
+                  </div>
+                </div>
+                <Btn onClick={() => restoreHistory(h)}>Восстановить</Btn>
+              </div>
+            ))}
           </div>
         </div>
       )}

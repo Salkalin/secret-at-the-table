@@ -10,6 +10,7 @@ type Scen = {
   description: string;
   icon: string;
   price?: number;
+  rounds?: number;
   isLocked?: boolean;
 };
 
@@ -115,12 +116,13 @@ export default function Host() {
   }
 
   const allCards = [
-    { id: 'random', title: 'Случайное дело', description: 'Пусть решит жребий следствия. Вы узнаете дело, когда откроете папку.', price: 0, ...RANDOM_META, isLocked: false },
+    { id: 'random', title: 'Случайное дело', description: 'Пусть решит жребий следствия. Вы узнаете дело, когда откроете папку.', price: 0, rounds: 4, ...RANDOM_META, isLocked: false },
     ...scens.map(s => ({
       id: s.id,
       title: s.title,
       description: s.description,
       price: s.price ?? 0,
+      rounds: s.rounds ?? 4,
       ...(SCENARIO_META[s.id] || RANDOM_META),
       // Приоритет: явный isLocked с бэкенда, иначе старый soon из мета
       isLocked: s.isLocked || (SCENARIO_META[s.id] || RANDOM_META).soon === true
@@ -200,7 +202,7 @@ export default function Host() {
                   {card.tag}
                 </span>
                 <span className="text-[11px] px-2.5 py-1 rounded-full bg-white/5 text-[#cdbca8] border border-line">
-                  4 раунда
+                  {card.rounds} раунда
                 </span>
               </div>
 

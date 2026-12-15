@@ -13,6 +13,13 @@ enum Role {
   PLAYER
 }
 
+enum SessionStatus {
+  LOBBY
+  PLAYING
+  FINISHED
+  CLOSED
+}
+
 enum PaymentStatus {
   PENDING
   WAITING_FOR_CAPTURE
@@ -43,9 +50,26 @@ model User {
   description  String?                                      
   phone        String?                                      
   address      String?                                      
-  sessions     GameSession[]
-  payments     Payment[]
-  purchases    Purchase[]
+  sessions        GameSession[]
+  payments        Payment[]
+  purchases       Purchase[]
+  refreshSessions RefreshSession[]
+}
+
+model RefreshSession {
+  id         String    @id @default(cuid())
+  userId     String
+  jti        String    @unique
+  expiresAt  DateTime
+  revokedAt  DateTime?
+  userAgent  String?
+  ip         String?
+  createdAt  DateTime  @default(now())
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade, onUpdate: Cascade)
+
+  @@index([userId])
+  @@index([expiresAt])
 }
 
 model Payment {
@@ -90,58 +114,21 @@ model Purchase {
 }
 
 model GameSession {
-  id        String    @id @default(cuid())
-  code      String    @unique
+  id        String        @id @default(cuid())
+  code      String        @unique
   hostId    String
   scenario  String
   state     Json
-  status    String    @default("lobby")
-  createdAt DateTime  @default(now())
+  status    SessionStatus @default(LOBBY)
+  createdAt DateTime      @default(now())
   endedAt   DateTime?
 
-  host    User     @relation(fields: [hostId], references: [id], onDelete: Restrict, onUpdate: Cascade)
-  players Player[]
-  teams   Team[]
+  host    User      @relation(fields: [hostId], references: [id], onDelete: Restrict, onUpdate: Cascade)
   logs    GameLog[]
 
   @@index([code])
   @@index([hostId, createdAt])
   @@index([status, createdAt])
-}
-
-model Player {
-  id        String   @id @default(cuid())
-  sessionId String
-  nickname  String
-  socketId  String?
-  teamId    String?
-  isCaptain Boolean  @default(false)
-  joinedAt  DateTime @default(now())
-
-  session GameSession @relation(fields: [sessionId], references: [id], onDelete: Cascade, onUpdate: Cascade)
-  team    Team?       @relation(fields: [teamId], references: [id], onDelete: SetNull, onUpdate: Cascade)
-}
-
-model Team {
-  id        String   @id @default(cuid())
-  sessionId String
-  name      String
-  score     Int      @default(0)
-
-  session GameSession @relation(fields: [sessionId], references: [id], onDelete: Cascade, onUpdate: Cascade)
-  players Player[]
-  votes   Vote[]
-}
-
-model Vote {
-  id        String   @id @default(cuid())
-  teamId    String
-  round     Int
-  suspectId String
-  correct   Boolean?
-  createdAt DateTime @default(now())
-
-  team Team @relation(fields: [teamId], references: [id], onDelete: Cascade, onUpdate: Cascade)
 }
 
 model GameLog {
@@ -170,14 +157,25 @@ model ScenarioEdit {
   createdAt DateTime @default(now())
 }
 
+model ScenarioEditHistory {
+  id         String   @id @default(cuid())
+  scenarioId String
+  data       Json
+  createdAt  DateTime @default(now())
+
+  @@index([scenarioId, createdAt])
+}
+
 model PartnerLead {
   id        String   @id @default(cuid())
   name      String
   phone     String
   comment   String?
+  note      String?
   source    String   @default("landing")
   status    String   @default("new")
   createdAt DateTime @default(now())
+  updatedAt DateTime @default(now()) @updatedAt
 
   @@index([createdAt])
   @@index([status])

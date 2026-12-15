@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { useAccount, formatRub, fullName, initials } from '../account';
 import { createTopUp, redirectToConfirmation } from '../payments';
+import { api } from '../api';
 
 type Props = {
   onLogin: () => void;
@@ -145,6 +146,19 @@ export default function ProfileMenu({ onLogin }: Props) {
           >
             <i className="fa-solid fa-arrow-right-from-bracket w-4 text-lnd-muted" />
             Выйти
+          </button>
+
+          <button
+            type="button"
+            onClick={async () => {
+              setOpen(false);
+              await api('/api/auth/logout-all', { method: 'POST' }).catch(() => {});
+              await logout();
+            }}
+            className="w-full flex items-center gap-3 px-2.5 py-2.5 rounded-xl text-[13px] text-lnd-muted hover:bg-white/[.05] hover:text-lnd-cream transition"
+          >
+            <i className="fa-solid fa-right-from-bracket w-4 text-lnd-muted" />
+            Выйти со всех устройств
           </button>
         </div>
       )}

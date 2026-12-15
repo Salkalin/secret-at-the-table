@@ -15,6 +15,9 @@ type ScenarioCard = {
   color: string;
   tag: string;
   description: string;
+  price?: number;
+  isLocked?: boolean;
+  rounds?: number;
 };
 
 const META: Record<string, { icon: string; color: string; tag: string; no: string }> = {
@@ -59,7 +62,10 @@ export default function Landing() {
             icon: meta.icon,
             color: meta.color,
             tag: meta.tag,
-            description: s.description
+            description: s.description,
+            price: s.price ?? 0,
+            isLocked: !!s.isLocked,
+            rounds: s.rounds ?? 4
           };
         });
         setCards(mapped);
@@ -204,8 +210,17 @@ export default function Landing() {
                       <span className="text-[11px] px-2.5 py-1 rounded-full bg-white/5 text-[#cdbca8] border border-lnd-line">
                         {card.tag}
                       </span>
-                      <span className="text-[11px] px-2.5 py-1 rounded-full bg-white/5 text-[#cdbca8] border border-lnd-line">
-                        4 раунда
+                      <span
+                        className={
+                          'text-[11px] px-2.5 py-1 rounded-full border ' +
+                          (card.isLocked
+                            ? 'bg-amber-500/10 text-amber-300 border-amber-500/30'
+                            : 'bg-white/5 text-[#cdbca8] border-lnd-line')
+                        }
+                      >
+                        {card.isLocked
+                          ? `🔒 ${Math.round((card.price || 0) / 100)} ₽`
+                          : `${card.rounds || 4} раунда`}
                       </span>
                     </div>
 

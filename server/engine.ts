@@ -95,6 +95,14 @@ export type GameState = {
 
 export const ROUND_SECONDS = 600;
 export const CLUE_TIMES_SEC = [180, 300, 420];
+export const CURRENT_STATE_VERSION = 2;
+export const MIN_ROUND_DURATION_SEC = Math.max(
+  1,
+  Number(
+    process.env.MIN_ROUND_DURATION_SEC ||
+      (process.env.NODE_ENV === 'production' ? 60 : 2)
+  )
+);
 
 /**
  * Времена раскрытия улик для custom-режима.
@@ -130,7 +138,7 @@ export function createInitialState(
     code,
     scenarioId,
     isDemo,
-    stateVersion: 1,
+    stateVersion: CURRENT_STATE_VERSION,
     isCustom: opts?.isCustom,
     phase: 'lobby',
     round: 0,
@@ -625,6 +633,48 @@ export function resetSession(s: GameState): GameState {
     ns.hostClaimed = s.hostClaimed;
   }
   return ns;
+}
+
+// ============================================================
+// МИГРАЦИЯ СОСТОЯНИЯ
+// ============================================================
+
+/** Старые сессии без joinKey закрываются при старте и не используются. */
+export function isLegacyState(raw: any): boolean {
+  return !raw || typeof raw !== 'object' || !raw.joinKey;
+}
+
+/** Дополняет старое состояние недостающими полями текущей версии. */
+export function migrateState(raw: any): GameState {
+  const s: GameState = {
+    ...raw,
+    stateVersion: CURRENT_STATE_VERSION,
+    phase: raw.phase || 'lobby',
+    round: Number(raw.round) || 0,
+    totalRounds: Number(raw.totalRounds) || TOTAL_ROUNDS,
+    revealedClues: Array.isArray(raw.revealedClues) ? raw.revealedClues : [],
+    eliminatedSuspects: Array.isArray(raw.eliminatedSuspects) ? raw.eliminatedSuspects : [],
+    eliminatedTeamIds: Array.isArray(raw.eliminatedTeamIds) ? raw.eliminatedTeamIds : [],
+    roundStartedAt: raw.roundStartedAt ?? null,
+    roundDurationSec: Number(raw.roundDurationSec) || ROUND_SECONDS,
+    finishedAt: raw.finishedAt ?? null,
+    roundPausedAt: raw.roundPausedAt ?? null,
+    roundPausedTotalMs: Number(raw.roundPausedTotalMs) || 0,
+    votingStartedAt: raw.votingStartedAt ?? null,
+    lastActivityAt: raw.lastActivityAt || Date.now(),
+    lastResult: raw.lastResult ?? null,
+    teams: Array.isArray(raw.teams)
+      ? raw.teams.map((t: any) => ({
+          ...t,
+          score: Number(t.score) || 0,
+          vote: t.vote ?? null,
+          joinedAt: Number(t.joinedAt) || Date.now(),
+          roundScores: Array.isArray(t.roundScores) ? t.roundScores : [],
+          players: Array.isArray(t.players) ? t.players : []
+        }))
+      : []
+  };
+  return s;
 }
 
 // ============================================================

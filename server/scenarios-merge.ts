@@ -36,6 +36,7 @@ function deepMerge<T>(base: T, patch: any): T {
   if (typeof base === 'object' && base !== null && typeof patch === 'object') {
     const result: any = { ...base };
     for (const key of Object.keys(patch)) {
+      if (key === '__proto__' || key === 'constructor' || key === 'prototype') continue;
       result[key] = deepMerge((base as any)[key], patch[key]);
     }
     return result;

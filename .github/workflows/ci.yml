@@ -106,4 +106,5 @@ jobs:
       - name: Run E2E
         env:
           NODE_ENV: production
+          MIN_ROUND_DURATION_SEC: 2
         run: npm run test:e2e

@@ -37,6 +37,7 @@ type LogRow = {
 
 export default function Admin() {
   const [tab, setTab] = useState<'hosts' | 'logs' | 'scenarios' | 'leads'>('hosts');
+  const [pwOpen, setPwOpen] = useState(false);
 
   return (
     <div className="max-w-[1400px] mx-auto p-6 space-y-6">
@@ -55,6 +56,7 @@ export default function Admin() {
           <TabBtn active={tab === 'leads'} onClick={() => setTab('leads')}>
             Заявки
           </TabBtn>
+          <Btn onClick={() => setPwOpen(true)}>Сменить пароль</Btn>
           <Btn
             onClick={async () => {
               await api('/api/logout', { method: 'POST' });
@@ -70,6 +72,91 @@ export default function Admin() {
       {tab === 'logs' && <LogsTab />}
       {tab === 'scenarios' && <ScenariosTab />}
       {tab === 'leads' && <LeadsTab />}
+      {pwOpen && <ChangePasswordModal onClose={() => setPwOpen(false)} />}
+    </div>
+  );
+}
+
+function ChangePasswordModal({ onClose }: { onClose: () => void }) {
+  const [currentPassword, setCurrentPassword] = useState('');
+  const [newPassword, setNewPassword] = useState('');
+  const [confirmPassword, setConfirmPassword] = useState('');
+  const [msg, setMsg] = useState('');
+  const [err, setErr] = useState('');
+  const [busy, setBusy] = useState(false);
+
+  async function submit(e: React.FormEvent) {
+    e.preventDefault();
+    setMsg('');
+    setErr('');
+    if (newPassword.length < 8) {
+      return setErr('Новый пароль должен содержать минимум 8 символов.');
+    }
+    if (newPassword !== confirmPassword) {
+      return setErr('Новый пароль и подтверждение не совпадают.');
+    }
+    setBusy(true);
+    try {
+      await api('/api/auth/change-password', {
+        method: 'POST',
+        body: JSON.stringify({ currentPassword, newPassword })
+      });
+      setMsg('Пароль изменён. Остальные устройства разлогинены.');
+      setCurrentPassword('');
+      setNewPassword('');
+      setConfirmPassword('');
+    } catch (e: any) {
+      const code = e?.message;
+      setErr(
+        code === 'bad_current_password'
+          ? 'Неверный текущий пароль.'
+          : code === 'weak_password'
+          ? 'Новый пароль должен содержать от 8 до 128 символов.'
+          : code === 'unauthorized'
+          ? 'Сессия истекла — войдите заново.'
+          : 'Не удалось изменить пароль.'
+      );
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <div className="fixed inset-0 z-50 bg-black/70 flex items-center justify-center p-4">
+      <div className="bg-panel border border-line rounded-2xl p-6 max-w-md w-full">
+        <h3 className="text-xl font-serif mb-4">Сменить пароль администратора</h3>
+        <form onSubmit={submit} className="space-y-3">
+          <Input
+            type="password"
+            placeholder="Текущий пароль"
+            value={currentPassword}
+            onChange={(e: any) => setCurrentPassword(e.target.value)}
+            required
+          />
+          <Input
+            type="password"
+            placeholder="Новый пароль (от 8 символов)"
+            value={newPassword}
+            onChange={(e: any) => setNewPassword(e.target.value)}
+            required
+          />
+          <Input
+            type="password"
+            placeholder="Повторите новый пароль"
+            value={confirmPassword}
+            onChange={(e: any) => setConfirmPassword(e.target.value)}
+            required
+          />
+          {err && <div className="text-sm text-red-400">{err}</div>}
+          {msg && <div className="text-sm text-green-400">{msg}</div>}
+          <div className="flex gap-2 justify-end pt-2">
+            <Btn type="button" onClick={onClose}>Закрыть</Btn>
+            <PrimaryBtn type="submit" disabled={busy}>
+              {busy ? 'Сохранение…' : 'Изменить пароль'}
+            </PrimaryBtn>
+          </div>
+        </form>
+      </div>
     </div>
   );
 }
@@ -415,52 +502,129 @@ type Lead = {
   name: string;
   phone: string;
   comment: string | null;
+  note: string | null;
   source: string;
   status: string;
   createdAt: string;
 };
 
+const LEAD_STATUSES: Array<{ value: string; label: string }> = [
+  { value: 'new', label: 'Новая' },
+  { value: 'contacted', label: 'Связались' },
+  { value: 'done', label: 'Закрыта' }
+];
+
 function LeadsTab() {
   const [leads, setLeads] = useState<Lead[]>([]);
   const [loading, setLoading] = useState(true);
+  const [notes, setNotes] = useState<Record<string, string>>({});
+  const [msg, setMsg] = useState('');
 
-  useEffect(() => {
+  const load = () =>
     api<Lead[]>('/api/admin/partner-requests')
-      .then(setLeads)
+      .then(list => {
+        setLeads(list);
+        const n: Record<string, string> = {};
+        list.forEach(l => (n[l.id] = l.note || ''));
+        setNotes(n);
+      })
       .catch(() => setLeads([]))
       .finally(() => setLoading(false));
+
+  useEffect(() => {
+    load();
   }, []);
+
+  async function updateLead(id: string, patch: { status?: string; note?: string }) {
+    setMsg('');
+    try {
+      await api(`/api/admin/partner-requests/${id}`, {
+        method: 'PATCH',
+        body: JSON.stringify(patch)
+      });
+      await load();
+      setMsg('Заявка обновлена');
+    } catch (e: any) {
+      setMsg('Ошибка: ' + (e?.message || 'не удалось обновить заявку'));
+    }
+  }
+
+  async function removeLead(id: string) {
+    if (!confirm('Удалить заявку?')) return;
+    try {
+      await api(`/api/admin/partner-requests/${id}`, { method: 'DELETE' });
+      await load();
+    } catch (e: any) {
+      setMsg('Ошибка: ' + (e?.message || 'не удалось удалить заявку'));
+    }
+  }
 
   return (
     <Card>
-      <h2 className="text-2xl mb-4">Заявки партнёров</h2>
+      <div className="flex justify-between items-center gap-4 mb-4">
+        <h2 className="text-2xl">Заявки партнёров</h2>
+        {msg && <span className="text-sm text-muted">{msg}</span>}
+      </div>
       {loading && <div className="text-muted text-sm">Загрузка…</div>}
       {!loading && leads.length === 0 && (
         <div className="text-muted text-sm">Заявок пока нет</div>
       )}
-      <div className="space-y-2">
+      <div className="space-y-3">
         {leads.map(l => (
           <div
             key={l.id}
-            className="border border-line rounded-lg p-4 flex flex-wrap gap-4 justify-between"
+            className="border border-line rounded-lg p-4 flex flex-col gap-3"
           >
-            <div className="min-w-0">
-              <div className="font-semibold text-text">{l.name}</div>
-              <a
-                href={`tel:${l.phone}`}
-                className="text-accent text-sm font-mono hover:underline"
-              >
-                {l.phone}
-              </a>
-              {l.comment && (
-                <div className="text-sm text-muted mt-1 max-w-[640px]">
-                  {l.comment}
-                </div>
-              )}
+            <div className="flex flex-wrap gap-4 justify-between">
+              <div className="min-w-0">
+                <div className="font-semibold text-text">{l.name}</div>
+                <a
+                  href={`tel:${l.phone}`}
+                  className="text-accent text-sm font-mono hover:underline"
+                >
+                  {l.phone}
+                </a>
+                {l.comment && (
+                  <div className="text-sm text-muted mt-1 max-w-[640px]">
+                    {l.comment}
+                  </div>
+                )}
+              </div>
+              <div className="text-right text-xs text-muted">
+                <div>{new Date(l.createdAt).toLocaleString('ru')}</div>
+                <div className="mt-1 uppercase tracking-wider">{l.status}</div>
+              </div>
             </div>
-            <div className="text-right text-xs text-muted">
-              <div>{new Date(l.createdAt).toLocaleString('ru')}</div>
-              <div className="mt-1 uppercase tracking-wider">{l.status}</div>
+
+            <div className="flex flex-wrap gap-2 items-center">
+              <select
+                value={l.status}
+                onChange={e => updateLead(l.id, { status: e.target.value })}
+                className="bg-panel border border-line rounded-lg px-3 py-2 text-sm"
+              >
+                {LEAD_STATUSES.map(s => (
+                  <option key={s.value} value={s.value}>
+                    {s.label}
+                  </option>
+                ))}
+              </select>
+              <input
+                value={notes[l.id] ?? ''}
+                onChange={e =>
+                  setNotes(n => ({ ...n, [l.id]: e.target.value }))
+                }
+                placeholder="Заметка менеджера"
+                className="flex-1 min-w-[220px] bg-panel border border-line rounded-lg px-3 py-2 text-sm outline-none focus:border-accent"
+              />
+              <Btn onClick={() => updateLead(l.id, { note: notes[l.id] || '' })}>
+                Сохранить
+              </Btn>
+              <Btn
+                onClick={() => removeLead(l.id)}
+                className="!bg-red-500/20 !text-red-400"
+              >
+                Удалить
+              </Btn>
             </div>
           </div>
         ))}
