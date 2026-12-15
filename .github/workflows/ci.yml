@@ -90,7 +90,6 @@ jobs:
       JWT_SECRET: 0123456789abcdef0123456789abcdef
       ADMIN_EMAIL: admin@example.com
       ADMIN_PASSWORD: changeme123
-      NODE_ENV: production
       CI: true
     steps:
       - uses: actions/checkout@v4
@@ -105,4 +104,6 @@ jobs:
       - name: Install Playwright Chromium
         run: npx playwright install --with-deps chromium
       - name: Run E2E
+        env:
+          NODE_ENV: production
         run: npm run test:e2e
