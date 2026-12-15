@@ -389,7 +389,20 @@ docker compose up -d --build
 ```bash
 npm run typecheck
 npm test
+npm run build
+npm run test:e2e
 ```
+
+`npm run test:e2e` использует Playwright. Если сервер уже запущен на `:3000`, тесты переиспользуют его (перед этим нужен свежий `npm run build`); иначе Playwright сам запустит `npm run build && npm start` с тестовой БД из `DATABASE_URL`.
+
+### Мониторинг ошибок (Sentry)
+
+Sentry опционален и включается только при заданных переменных:
+
+- backend: `SENTRY_DSN`, `SENTRY_ENVIRONMENT`, `SENTRY_TRACES_SAMPLE_RATE`;
+- frontend (на этапе сборки): `VITE_SENTRY_DSN`, `VITE_SENTRY_ENVIRONMENT`, `VITE_SENTRY_TRACES_SAMPLE_RATE`.
+
+Frontend также обёрнут в `ErrorBoundary`: при ошибке рендера показывается экран с кнопкой обновления, ошибка уходит в Sentry, если он настроен. На backend Sentry ловит 5xx-ошибки Fastify и unhandledRejection.
 
 ---
 

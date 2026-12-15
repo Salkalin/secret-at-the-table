@@ -11,6 +11,7 @@
     "start": "node dist/server/index.js",
     "typecheck": "tsc --noEmit && tsc -p tsconfig.server.json --noEmit",
     "test": "tsx --test server/engine.test.ts",
+    "test:e2e": "playwright test",
     "prisma:migrate": "prisma migrate dev",
     "prisma:deploy": "prisma migrate deploy",
     "prisma:generate": "prisma generate"
@@ -27,6 +28,8 @@
     "@fastify/rate-limit": "^10.3.0",
     "@fastify/static": "^11.0.0",
     "@prisma/client": "^6.2.1",
+    "@sentry/node": "^11.27.0",
+    "@sentry/react": "^11.27.0",
     "argon2": "^0.41.1",
     "fastify": "^5.2.0",
     "jsonwebtoken": "^9.0.2",
@@ -40,6 +43,7 @@
     "three": "^0.186.1"
   },
   "devDependencies": {
+    "@playwright/test": "^1.66.0",
     "@types/jsonwebtoken": "^9.0.7",
     "@types/node": "^22.10.2",
     "@types/qrcode": "^1.5.5",

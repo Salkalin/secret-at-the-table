@@ -870,7 +870,6 @@ export default function Play() {
   );
   const [err, setErr] = useState('');
   const sock = useRef(getSocket());
-  const didReconnect = useRef(false);
   const lastStateRef = useRef<any>(null);
   const joinedRef = useRef(false);
   const [showTeamPicker, setShowTeamPicker] = useState(false);
@@ -979,8 +978,7 @@ export default function Play() {
   }, []);
 
   useEffect(() => {
-    if (joined || !code || didReconnect.current) return;
-    didReconnect.current = true;
+    if (joined || !code) return;
 
     const savedName = localStorage.getItem('detective_name');
     const savedTeam = localStorage.getItem(`team_${code}`);

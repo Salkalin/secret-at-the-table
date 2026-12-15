@@ -36,3 +36,9 @@ dump.dump
 
 # Артефакты анализа репозитория
 repomix-output.xml
+
+# Playwright
+test-results/
+playwright-report/
+blob-report/
+playwright/.cache/

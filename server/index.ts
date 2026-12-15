@@ -3,6 +3,7 @@ import cookie from '@fastify/cookie';
 import rateLimit from '@fastify/rate-limit';
 import fastifyStatic from '@fastify/static';
 import { Server } from 'socket.io';
+import * as Sentry from '@sentry/node';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { prisma } from './db.js';
@@ -12,6 +13,15 @@ import { attachSocket } from './socket.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const PORT = Number(process.env.PORT || 3000);
+const SENTRY_DSN = process.env.SENTRY_DSN;
+
+if (SENTRY_DSN) {
+  Sentry.init({
+    dsn: SENTRY_DSN,
+    environment: process.env.SENTRY_ENVIRONMENT || process.env.NODE_ENV || 'development',
+    tracesSampleRate: Number(process.env.SENTRY_TRACES_SAMPLE_RATE || 0)
+  });
+}
 
 async function bootstrap() {
   const adminEmail = process.env.ADMIN_EMAIL;
@@ -38,6 +48,9 @@ async function bootstrap() {
 
   app.setErrorHandler((err, req, reply) => {
     req.log.error(err);
+    if (SENTRY_DSN && ((err as any).statusCode ?? 500) >= 500) {
+      Sentry.captureException(err);
+    }
     if (reply.sent) return;
     const status = (err as any).statusCode;
     const code = status && status >= 400 && status < 500 ? status : 500;
@@ -98,9 +111,14 @@ async function bootstrap() {
 
 process.on('unhandledRejection', reason => {
   console.error('[process] unhandled rejection', reason);
+  if (SENTRY_DSN) Sentry.captureException(reason);
 });
 
-bootstrap().catch(e => {
+bootstrap().catch(async e => {
   console.error(e);
+  if (SENTRY_DSN) {
+    Sentry.captureException(e);
+    await Sentry.flush(2000).catch(() => {});
+  }
   process.exit(1);
 });
