@@ -3,6 +3,7 @@ import { useEffect, useMemo, useState } from 'react';
 import { api } from '../../api';
 import { Card, Btn, PrimaryBtn } from '../../ui';
 import { ScenarioEditor } from './ScenarioEditor';
+import { validateScenario } from '../../../shared/scenario-validation';
 
 type ScenarioListItem = {
   id: string;
@@ -20,7 +21,11 @@ export function ScenariosTab() {
   const [originalSnapshot, setOriginalSnapshot] = useState<string | null>(null);
   const [hasEdit, setHasEdit] = useState(false);
   const [saving, setSaving] = useState(false);
+  const [resetVersion, setResetVersion] = useState(0);
+  const [opening, setOpening] = useState(false);
+  const [loadError, setLoadError] = useState('');
   const [msg, setMsg] = useState('');
+  const [saveError, setSaveError] = useState('');
   const [pendingSelect, setPendingSelect] = useState<string | null>(null);
   const [previewOpen, setPreviewOpen] = useState(false);
   const [historyOpen, setHistoryOpen] = useState(false);
@@ -42,27 +47,40 @@ export function ScenariosTab() {
   }, [dirty]);
 
   async function loadList() {
-    const l = await api<ScenarioListItem[]>('/api/admin/scenarios');
-    setList(l);
+    try {
+      setList(await api<ScenarioListItem[]>('/api/admin/scenarios'));
+      setLoadError('');
+    } catch {
+      setLoadError('Не удалось загрузить список сценариев.');
+    }
   }
   useEffect(() => {
     loadList();
   }, []);
 
   async function openScenario(id: string) {
-    setSelectedId(id);
+    setOpening(true);
     setMsg('');
-    const r = await api<{ scenario: any; hasEdit: boolean }>(
-      `/api/admin/scenarios/${id}`
-    );
-    const copy = JSON.parse(JSON.stringify(r.scenario));
-    setScenario(copy);
-    setOriginalSnapshot(JSON.stringify(copy));
-    setHasEdit(r.hasEdit);
+    setSaveError('');
+    setLoadError('');
+    try {
+      const r = await api<{ scenario: any; hasEdit: boolean }>(
+        `/api/admin/scenarios/${id}`
+      );
+      const copy = JSON.parse(JSON.stringify(r.scenario));
+      setSelectedId(id);
+      setScenario(copy);
+      setOriginalSnapshot(JSON.stringify(copy));
+      setHasEdit(r.hasEdit);
+    } catch {
+      setLoadError('Не удалось открыть сценарий. Попробуйте ещё раз.');
+    } finally {
+      setOpening(false);
+    }
   }
 
   function requestOpen(id: string) {
-    if (id === selectedId) return;
+    if (id === selectedId || opening || saving) return;
     if (dirty) {
       setPendingSelect(id);
       return;
@@ -71,9 +89,14 @@ export function ScenariosTab() {
   }
 
   async function save() {
-    if (!selectedId || !scenario) return;
-    setSaving(true);
+    if (!selectedId || !scenario || saving || opening) return;
     setMsg('');
+    // Проверяем сценарий до отправки: сервер отвечает той же валидацией,
+    // но так пользователь видит ошибку сразу и не теряет черновик.
+    const error = validateScenario(scenario, selectedId);
+    setSaveError(error ?? '');
+    if (error) return;
+    setSaving(true);
     try {
       await api(`/api/admin/scenarios/${selectedId}`, {
         method: 'POST',
@@ -83,17 +106,22 @@ export function ScenariosTab() {
       setMsg('Сохранено');
       setHasEdit(true);
       loadList();
-    } catch (e: any) {
-      setMsg('Ошибка: ' + e.message);
+    } catch (error) {
+      setSaveError(
+        error instanceof Error && error.message !== 'error'
+          ? error.message
+          : 'Не удалось сохранить сценарий.'
+      );
     } finally {
       setSaving(false);
     }
   }
 
   async function reset() {
-    if (!selectedId) return;
-    if (!confirm('Сбросить все правки к базовой версии?')) return;
+    if (!selectedId || saving || opening) return;
+    if (!confirm('Вернуть исходную версию дела? Сохранённые и несохранённые правки этого сценария будут удалены.')) return;
     setSaving(true);
+    setSaveError('');
     try {
       await api(`/api/admin/scenarios/${selectedId}`, { method: 'DELETE' });
       const r = await api<{ scenario: any; hasEdit: boolean }>(
@@ -103,8 +131,11 @@ export function ScenariosTab() {
       setScenario(copy);
       setOriginalSnapshot(JSON.stringify(copy));
       setHasEdit(false);
+      setResetVersion(version => version + 1);
       setMsg('Сброшено');
       loadList();
+    } catch {
+      setMsg('Не удалось вернуть исходную версию. Откройте сценарий снова, чтобы проверить его состояние.');
     } finally {
       setSaving(false);
     }
@@ -150,8 +181,10 @@ export function ScenariosTab() {
   }
 
   async function restoreHistory(item: any) {
-    if (!selectedId) return;
+    if (!selectedId || saving || opening) return;
     if (!confirm('Восстановить эту версию сценария?')) return;
+    setMsg('');
+    setSaveError('');
     try {
       await api(`/api/admin/scenarios/${selectedId}`, {
         method: 'POST',
@@ -168,7 +201,11 @@ export function ScenariosTab() {
       setMsg('Версия восстановлена');
       loadList();
     } catch (e: any) {
-      setMsg('Ошибка: ' + (e?.message || 'не удалось восстановить версию'));
+      setSaveError(
+        e instanceof Error && e.message !== 'error'
+          ? e.message
+          : 'Не удалось восстановить версию.'
+      );
     }
   }
 
@@ -176,12 +213,18 @@ export function ScenariosTab() {
     <div className="grid grid-cols-1 lg:grid-cols-[280px_1fr] gap-5">
       {/* Список */}
       <div className="space-y-2">
+        {loadError && (
+          <p role="alert" className="text-sm text-accent">
+            {loadError}
+          </p>
+        )}
         {list.map(s => (
           <button
             key={s.id}
+            disabled={opening || saving}
             onClick={() => requestOpen(s.id)}
             className={
-              'w-full text-left p-4 rounded-xl border transition ' +
+              'w-full text-left p-4 rounded-xl border transition disabled:opacity-60 ' +
               (selectedId === s.id
                 ? 'border-accent bg-panel2'
                 : 'border-line bg-panel hover:border-accent/50')
@@ -207,7 +250,7 @@ export function ScenariosTab() {
           <Card>
             <div className="text-muted text-center py-16">
               <i className="fa-solid fa-arrow-left text-2xl mb-3 block" />
-              Выберите сценарий слева
+              {opening ? 'Открываем сценарий…' : 'Выберите сценарий слева'}
             </div>
           </Card>
         )}
@@ -223,28 +266,50 @@ export function ScenariosTab() {
                 <span className="text-xs text-sky-400">● не сохранено</span>
               )}
               <div className="ml-auto flex gap-2 flex-wrap">
-                <Btn onClick={() => setPreviewOpen(true)}>Предпросмотр</Btn>
-                <Btn onClick={openHistory}>История</Btn>
-                <Btn onClick={copyJson} className="!bg-sky-500/20 !text-sky-300">
+                <Btn onClick={() => setPreviewOpen(true)} disabled={opening || saving}>
+                  Предпросмотр
+                </Btn>
+                <Btn onClick={openHistory} disabled={opening || saving}>
+                  История
+                </Btn>
+                <Btn
+                  onClick={copyJson}
+                  disabled={opening || saving}
+                  className="!bg-sky-500/20 !text-sky-300"
+                >
                   📋 Копировать JSON
                 </Btn>
-                <Btn onClick={reset} className="!bg-red-500/20 !text-red-400">
+                <Btn
+                  onClick={reset}
+                  disabled={saving || opening || (!dirty && !hasEdit)}
+                  className="!bg-red-500/20 !text-red-400 disabled:opacity-40"
+                >
                   Сбросить
                 </Btn>
-                <PrimaryBtn onClick={save} disabled={saving || !dirty}>
+                <PrimaryBtn onClick={save} disabled={saving || opening || !dirty}>
                   {saving ? 'Сохранение…' : 'Сохранить'}
                 </PrimaryBtn>
               </div>
             </div>
 
-            {msg && <div className="text-sm text-amber-400 mb-3">{msg}</div>}
+            <div role="status" className={msg ? 'text-sm text-amber-400 mb-3' : undefined}>
+              {msg}
+            </div>
+            {saveError && (
+              <p role="alert" className="mb-3 rounded-lg border border-red-500/40 bg-red-500/10 px-4 py-3 text-red-200">
+                Сценарий не сохранён. {saveError}
+              </p>
+            )}
 
-            <ScenarioEditor
-              scenario={scenario}
-              setScenario={setScenario}
-              onDownloadTs={downloadTs}
-              onReset={reset}
-            />
+            <fieldset disabled={opening || saving} className="min-w-0">
+              <ScenarioEditor
+                key={`${selectedId}:${resetVersion}`}
+                scenario={scenario}
+                setScenario={setScenario}
+                onDownloadTs={downloadTs}
+                onCopyJson={copyJson}
+              />
+            </fieldset>
           </>
         )}
       </div>

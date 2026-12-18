@@ -1,0 +1,43 @@
+/* Keep the document as the scroll container for the editor outline. */
+html:has(.scenario-editor),
+body:has(.scenario-editor) {
+  overflow-x: clip;
+}
+
+.scenario-tools::backdrop {
+  background: rgb(0 0 0 / 70%);
+}
+
+/* The measuring copy follows the field's width and reserves half a line. */
+.scenario-grow-text {
+  display: grid;
+}
+
+.scenario-grow-text > * {
+  grid-area: 1 / 1;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.scenario-grow-text > span {
+  visibility: hidden;
+  padding-bottom: calc(0.625rem + 0.75em);
+}
+
+.scenario-grow-text > textarea {
+  resize: none;
+  overflow: hidden;
+}
+
+.scenario-icon-picker summary::-webkit-details-marker {
+  display: none;
+}
+
+.scenario-icon-picker[open] .scenario-icon-chevron {
+  transform: rotate(180deg);
+}
+
+.scenario-icon-picker ul {
+  color-scheme: dark;
+  scrollbar-width: thin;
+}

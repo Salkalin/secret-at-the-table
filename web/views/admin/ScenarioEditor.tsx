@@ -1,45 +1,44 @@
 // web/views/admin/ScenarioEditor.tsx
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { Card, Btn, PrimaryBtn } from '../../ui';
-import { FieldEditor, createEmptyLike } from './fields';
+import { minStoryChapters, storyClueRounds, validateScenario } from '../../../shared/scenario-validation';
+import { collectionFields, EndingCharacters, ScenarioField, type Character, type ScenarioFieldDefinition } from './scenarioFields';
+import './ScenarioEditor.css';
 
-type Tab = 'fields' | 'code' | 'files' | 'export';
+type AdvancedTab = 'code' | 'files' | 'export';
 
-const TABS: { id: Tab; label: string }[] = [
-  { id: 'fields', label: 'Поля' },
+const ADVANCED_TABS: { id: AdvancedTab; label: string }[] = [
   { id: 'code', label: 'Код (JSON)' },
-  { id: 'files', label: 'Файлы' },
-  { id: 'export', label: 'Экспорт' }
+  { id: 'files', label: 'Текстовые файлы' },
+  { id: 'export', label: 'Скачать сценарий' }
 ];
 
-// Ключи, которые не показываем в оглавлении/секциях
-const HIDDEN_TOP_KEYS = new Set(['_files']);
+const OVERVIEW_FIELDS: (ScenarioFieldDefinition & { wide?: boolean })[] = [
+  { key: 'title', label: 'Название', kind: 'text', wide: true },
+  { key: 'description', label: 'Краткое описание', kind: 'paragraph', wide: true },
+  { key: 'crime', label: 'Вид преступления', kind: 'text' },
+  { key: 'victim', label: 'Жертва', kind: 'text' },
+  { key: 'location', label: 'Место действия', kind: 'text', wide: true }
+];
 
-// Как показывать элементы известных массивов в аккордеоне
-const COLLECTION_LABELS: Record<string, (item: any, i: number) => string> = {
-  chapters: (c, i) => `Глава ${c.round ?? i + 1}: ${c.title || '—'}`,
+const COLLECTION_SECTIONS = [
+  { id: 'chapters', label: 'Главы' },
+  { id: 'suspects', label: 'Подозреваемые' },
+  { id: 'clues', label: 'Улики' }
+] as const;
+const SCENARIO_SECTIONS = [
+  { id: 'overview', label: 'О деле' }, ...COLLECTION_SECTIONS,
+  { id: 'ending', label: 'Развязка' }, { id: 'presentation', label: 'Оформление' }
+];
+
+type Collection = keyof typeof collectionFields;
+
+const COLLECTION_LABELS: Record<Collection, (item: any, i: number) => string> = {
+  chapters: (c, i) => `Глава ${i + 1} — ${c.title || 'Без названия'}`,
   suspects: (s, i) =>
-    `${s.name || '—'}${s.role ? ' · ' + s.role : ''} [${s.id || i + 1}]`,
-  clues: (c, i) =>
-    `[R${c.round ?? '?'}] ${c.name || '—'}${c.type ? ' · ' + c.type : ''}`
-};
-
-// Шаблоны для «+ Добавить» (если массив пуст)
-const EMPTY_TEMPLATES: Record<string, any> = {
-  chapters: { round: 1, title: '', atmosphere: '', text: '', bg: '', audioUrl: '' },
-  suspects: {
-    id: '',
-    name: '',
-    role: '',
-    icon: '',
-    description: '',
-    motive: '',
-    alibi: '',
-    secret: '',
-    verdict: '',
-    verdictAudioUrl: ''
-  },
-  clues: { round: 1, icon: '', type: '', name: '', desc: '', audioUrl: '' }
+    `${s.name || `Персонаж ${i + 1}`}${s.role ? ' — ' + s.role : ''}`,
+  clues: c =>
+    `${c.name || 'Улика без названия'} · ${c.round ? `раунд ${c.round}` : 'раунд не указан'}${c.type ? ' · ' + c.type : ''}`
 };
 
 // ============================================================
@@ -50,198 +49,152 @@ export function ScenarioEditor({
   scenario,
   setScenario,
   onDownloadTs,
-  onReset
+  onCopyJson
 }: {
   scenario: any;
   setScenario: (v: any) => void;
   onDownloadTs: () => void;
-  onReset: () => void;
+  onCopyJson: () => void;
 }) {
-  const [tab, setTab] = useState<Tab>('fields');
+  const [advancedTab, setAdvancedTab] = useState<AdvancedTab>('code');
+  const advancedDialog = useRef<HTMLDialogElement>(null);
+  const characters: Character[] = Array.isArray(scenario.suspects) ? scenario.suspects : [];
+  const killer = scenario.killerId ?? characters.find(character => character.isGuilty)?.id ?? '';
+  const order: string[] = Array.isArray(scenario.eliminationOrder) ? scenario.eliminationOrder : [];
+
+  function setField(key: string, value: unknown) {
+    setScenario({ ...scenario, [key]: value });
+  }
+
+  function setKiller(id: string) {
+    if (id === killer) return;
+    const nextOrder = order.filter(characterId => characterId !== id);
+    if (nextOrder.length !== order.length && !confirm('Этот персонаж будет убран из порядка снятия подозрений. Продолжить?')) return;
+    setScenario({
+      ...scenario,
+      killerId: id,
+      suspects: characters.map(character => character.id === id || character.isGuilty
+        ? { ...character, isGuilty: character.id === id }
+        : character),
+      ...(nextOrder.length !== order.length ? { eliminationOrder: nextOrder } : {})
+    });
+  }
+
+  function jumpTo(id: string) {
+    const section = document.getElementById(`scenario-section-${id}`);
+    if (!section) return;
+    section.focus({ preventScroll: true });
+    section.scrollIntoView({
+      behavior: window.matchMedia('(prefers-reduced-motion: reduce)').matches ? 'instant' : 'smooth',
+      block: 'start'
+    });
+  }
+
+  function renderCollection(name: Collection) {
+    const items = Array.isArray(scenario[name]) ? scenario[name] : [];
+    return <CollectionEditor
+      name={name}
+      items={items}
+      onChange={value => setField(name, value)}
+    />;
+  }
 
   return (
-    <Card>
-      <div className="flex gap-2 flex-wrap border-b border-line pb-3 mb-4">
-        {TABS.map(t => (
+    <div className="scenario-editor grid gap-5 md:grid-cols-[10rem_minmax(0,1fr)] items-start min-w-0">
+      <nav aria-label="Разделы сценария" className="md:sticky md:top-4 flex flex-wrap md:flex-col gap-1">
+        {SCENARIO_SECTIONS.map(section => (
           <button
-            key={t.id}
-            onClick={() => setTab(t.id)}
-            className={
-              'px-3 py-1.5 rounded-lg text-sm font-medium transition ' +
-              (tab === t.id
-                ? 'bg-accent text-white'
-                : 'bg-panel border border-line hover:bg-panel2')
-            }
+            type="button"
+            key={section.id}
+            onClick={() => jumpTo(section.id)}
+            className="min-h-11 md:min-h-9 rounded-lg px-3 py-2 text-left text-sm hover:bg-panel2 focus-visible:outline focus-visible:outline-accent"
           >
-            {t.label}
+            {section.label}
           </button>
         ))}
-      </div>
-
-      <div style={{ display: tab === 'fields' ? 'block' : 'none' }}>
-        <FieldsTab scenario={scenario} setScenario={setScenario} />
-      </div>
-      <div style={{ display: tab === 'code' ? 'block' : 'none' }}>
-        <CodeTab scenario={scenario} setScenario={setScenario} />
-      </div>
-      <div style={{ display: tab === 'files' ? 'block' : 'none' }}>
-        <FilesTab scenario={scenario} setScenario={setScenario} />
-      </div>
-      <div style={{ display: tab === 'export' ? 'block' : 'none' }}>
-        <ExportTab onDownloadTs={onDownloadTs} onReset={onReset} />
-      </div>
-    </Card>
-  );
-}
-
-// ============================================================
-// FIELDS TAB — оглавление слева + секции справа
-// ============================================================
-
-function FieldsTab({
-  scenario,
-  setScenario
-}: {
-  scenario: any;
-  setScenario: (v: any) => void;
-}) {
-  const [query, setQuery] = useState('');
-
-  const keys = useMemo(
-    () => Object.keys(scenario).filter(k => !HIDDEN_TOP_KEYS.has(k)),
-    [scenario]
-  );
-  const visible = keys.filter(
-    k => !query || k.toLowerCase().includes(query.toLowerCase())
-  );
-
-  function setKey(k: string, v: any) {
-    setScenario({ ...scenario, [k]: v });
-  }
-
-  function removeKey(k: string) {
-    if (!confirm(`Удалить поле «${k}»?`)) return;
-    const copy = { ...scenario };
-    delete copy[k];
-    setScenario(copy);
-  }
-
-  function scrollTo(key: string) {
-    const el = document.getElementById(`sec-${key}`);
-    if (el) {
-      el.scrollIntoView({ behavior: 'smooth', block: 'start' });
-      // подсветка
-      el.classList.add('ring-2', 'ring-accent');
-      setTimeout(() => el.classList.remove('ring-2', 'ring-accent'), 900);
-    }
-  }
-
-  return (
-    <div className="grid grid-cols-1 md:grid-cols-[200px_1fr] gap-5">
-      {/* Оглавление */}
-      <aside className="md:sticky md:top-3 self-start space-y-1 max-h-[80vh] overflow-y-auto pr-2">
-        <div className="mb-2">
-          <input
-            placeholder="Поиск по ключам…"
-            value={query}
-            onChange={e => setQuery(e.target.value)}
-            className="w-full bg-panel border border-line rounded px-2 py-1 text-xs outline-none focus:border-accent"
-          />
-        </div>
-        {visible.length === 0 && (
-          <div className="text-xs text-muted">Ничего не найдено</div>
-        )}
-        {visible.map(k => {
-          const val = scenario[k];
-          const badge = Array.isArray(val) ? `[${val.length}]` : val === null ? '∅' : '';
-          return (
-            <button
-              key={k}
-              onClick={() => scrollTo(k)}
-              className="w-full text-left flex items-center gap-1 px-2 py-1 rounded text-xs hover:bg-panel2 transition"
-            >
-              <span className="truncate font-mono">{k}</span>
-              {badge && <span className="ml-auto text-muted text-[10px]">{badge}</span>}
-            </button>
-          );
-        })}
-      </aside>
-
-      {/* Секции */}
-      <div className="space-y-6 min-w-0">
-        {visible.map(k => (
-          <Section
-            key={k}
-            name={k}
-            value={scenario[k]}
-            onChange={v => setKey(k, v)}
-            onRemove={() => removeKey(k)}
-            readonly={k === 'id'}
-          />
+        <button type="button" onClick={() => advancedDialog.current?.showModal()}
+          className="mt-2 rounded-lg border border-line bg-panel/40 px-3 py-2 text-left text-sm text-muted hover:bg-panel2 hover:text-text focus-visible:outline focus-visible:outline-accent">
+          Для разработчиков
+          <span className="block text-xs">JSON и файлы</span>
+        </button>
+      </nav>
+      <div className="space-y-5 min-w-0">
+        <EditorSection id="overview" label="О деле">
+          <div className="grid gap-4 sm:grid-cols-2">
+            {OVERVIEW_FIELDS.map(field => (
+              <div key={field.key} className={field.wide ? 'sm:col-span-2 min-w-0' : 'min-w-0'}>
+                <ScenarioField field={field} value={scenario[field.key]} onChange={value => setField(field.key, value)} />
+              </div>
+            ))}
+          </div>
+        </EditorSection>
+        {COLLECTION_SECTIONS.map(section => (
+          <EditorSection key={section.id} id={section.id} label={section.label}>
+            {renderCollection(section.id)}
+          </EditorSection>
         ))}
-        {visible.length === 0 && (
-          <div className="text-muted text-sm">Ничего не найдено</div>
-        )}
+        <EditorSection id="ending" label="Развязка">
+          <div className="space-y-4">
+            <EndingCharacters characters={characters} killer={killer} order={order}
+              onKiller={setKiller} onOrder={value => setField('eliminationOrder', value)} />
+            <ScenarioField field={{ key: 'solution', label: 'Объяснение разгадки', kind: 'paragraph' }}
+              value={scenario.solution} onChange={value => setField('solution', value)} />
+            <ScenarioField field={{ key: 'solutionAudioUrl', label: 'Озвучка развязки (ссылка на аудио)', kind: 'text', optional: true }}
+              value={scenario.solutionAudioUrl} onChange={value => setField('solutionAudioUrl', value)} />
+          </div>
+        </EditorSection>
+        <EditorSection id="presentation" label="Оформление">
+          <div className="space-y-4">
+            <ScenarioField field={{ key: 'icon', label: 'Значок дела', kind: 'icon' }}
+              value={scenario.icon} onChange={value => setField('icon', value)} />
+            <ScenarioField field={{ key: 'bg', label: 'Фон дела (ссылка на изображение)', kind: 'text' }}
+              value={scenario.bg} onChange={value => setField('bg', value)} />
+            <ScenarioField field={{ key: 'rulesAudioUrl', label: 'Озвучка правил (ссылка на аудио)', kind: 'text', optional: true }}
+              value={scenario.rulesAudioUrl} onChange={value => setField('rulesAudioUrl', value)} />
+          </div>
+        </EditorSection>
+        <dialog ref={advancedDialog} aria-labelledby="scenario-advanced-title"
+          className="scenario-tools m-auto w-[calc(100%-2rem)] max-w-3xl max-h-[85dvh] rounded-xl border border-line bg-panel p-5 text-text">
+          <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
+            <h3 id="scenario-advanced-title" className="text-xl">Для разработчиков</h3>
+            <Btn onClick={() => advancedDialog.current?.close()}>Закрыть</Btn>
+          </div>
+          <div className="flex flex-wrap gap-2 mb-4" aria-label="Инструменты сценария" role="group">
+            {ADVANCED_TABS.map(t => (
+              <button
+                key={t.id}
+                aria-pressed={advancedTab === t.id}
+                onClick={() => setAdvancedTab(t.id)}
+                className={'rounded-lg border border-line px-3 py-2 text-sm ' +
+                  (advancedTab === t.id ? 'bg-panel2 text-text' : 'bg-panel text-muted hover:bg-panel2')}
+              >
+                {t.label}
+              </button>
+            ))}
+          </div>
+          <div hidden={advancedTab !== 'code'}>
+            <CodeTab scenario={scenario} setScenario={setScenario} onCopyJson={onCopyJson} />
+          </div>
+          <div hidden={advancedTab !== 'files'}>
+            <FilesTab scenario={scenario} setScenario={setScenario} />
+          </div>
+          <div hidden={advancedTab !== 'export'}>
+            <ExportTab onDownloadTs={onDownloadTs} />
+          </div>
+        </dialog>
       </div>
     </div>
   );
 }
 
-// ============================================================
-// SECTION — одна top-level-секция
-// ============================================================
-
-function Section({
-  name,
-  value,
-  onChange,
-  onRemove,
-  readonly
-}: {
-  name: string;
-  value: any;
-  onChange: (v: any) => void;
-  onRemove: () => void;
-  readonly?: boolean;
-}) {
-  const isCollection = Array.isArray(value) && !!COLLECTION_LABELS[name];
-  const kind = Array.isArray(value)
-    ? `[${value.length}]`
-    : value === null
-    ? 'null'
-    : typeof value;
-
+function EditorSection({ id, label, children }: { id: string; label: string; children: React.ReactNode }) {
   return (
-    <section
-      id={`sec-${name}`}
-      className="border border-line rounded-xl overflow-hidden scroll-mt-3 transition"
-    >
-      <header className="flex items-center gap-2 px-4 py-2 bg-panel2/40">
-        <b className="text-sm uppercase tracking-wider text-accent">{name}</b>
-        <span className="text-xs text-muted">{kind}</span>
-        {readonly && (
-          <span className="text-[10px] text-muted ml-1">(readonly)</span>
-        )}
-        {!readonly && (
-          <button
-            onClick={onRemove}
-            className="ml-auto text-red-400 hover:text-red-300 px-1"
-            title="Удалить поле"
-          >
-            ×
-          </button>
-        )}
-      </header>
-
-      <div className="p-4">
-        {readonly ? (
-          <div className="text-sm text-muted font-mono">{JSON.stringify(value)}</div>
-        ) : isCollection ? (
-          <CollectionEditor name={name} items={value} onChange={onChange} />
-        ) : (
-          <FieldEditor name={name} value={value} onChange={onChange} />
-        )}
-      </div>
+    <section id={`scenario-section-${id}`} aria-labelledby={`scenario-heading-${id}`} tabIndex={-1}
+      className="scroll-mt-4 rounded-xl focus-visible:outline focus-visible:outline-accent min-w-0">
+      <Card>
+        <h3 id={`scenario-heading-${id}`} className="text-xl mb-4">{label}</h3>
+        {children}
+      </Card>
     </section>
   );
 }
@@ -255,13 +208,21 @@ function CollectionEditor({
   items,
   onChange
 }: {
-  name: string;
+  name: Collection;
   items: any[];
   onChange: (v: any[]) => void;
 }) {
-  const [open, setOpen] = useState<Set<number>>(() => new Set(items.length ? [0] : []));
+  const [open, setOpen] = useState<Set<number>>(() => new Set());
 
-  const labelFn = COLLECTION_LABELS[name] || ((item, i) => `${name} #${i + 1}`);
+  const labelFn = COLLECTION_LABELS[name];
+  // The current server applies suspect edits by ID against the original roster.
+  const addLabel = name === 'chapters' ? 'Добавить главу' : name === 'clues' ? 'Добавить улику' : null;
+  const chapterLimit = name === 'chapters' && items.length >= storyClueRounds.length;
+  const minimumChapters = name === 'chapters' && items.length <= minStoryChapters;
+
+  function updateItems(next: any[]) {
+    onChange(name === 'chapters' ? next.map((chapter, i) => ({ ...chapter, round: i + 1 })) : next);
+  }
 
   function toggle(i: number) {
     setOpen(s => {
@@ -276,7 +237,7 @@ function CollectionEditor({
     if (to < 0 || to >= items.length) return;
     const copy = [...items];
     [copy[from], copy[to]] = [copy[to], copy[from]];
-    onChange(copy);
+    updateItems(copy);
     // при перемещении переносим открытость
     setOpen(s => {
       const ns = new Set<number>();
@@ -290,8 +251,9 @@ function CollectionEditor({
   }
 
   function remove(i: number) {
-    if (!confirm(`Удалить «${labelFn(items[i], i)}»?`)) return;
-    onChange(items.filter((_, j) => j !== i));
+    const note = name === 'chapters' ? ' Улики останутся в прежних раундах.' : '';
+    if (!confirm(`Удалить «${labelFn(items[i], i)}»?${note}`)) return;
+    updateItems(items.filter((_, j) => j !== i));
     setOpen(s => {
       const ns = new Set<number>();
       s.forEach(j => {
@@ -303,51 +265,27 @@ function CollectionEditor({
   }
 
   function add() {
-    const template =
-      EMPTY_TEMPLATES[name] ||
-      (items[0] ? createEmptyLike(items[0]) : {});
-    const copy = JSON.parse(JSON.stringify(template));
-    if (name === 'suspects' && !copy.id) {
-      copy.id = `s${Date.now().toString(36)}`;
-    }
-    const next = [...items, copy];
-    onChange(next);
+    const item = Object.fromEntries(collectionFields[name].map(field => [field.key, field.kind === 'round' ? 1 : '']));
+    const next = [...items, item];
+    updateItems(next);
     setOpen(s => new Set([...s, next.length - 1]));
-  }
-
-  function expandAll() {
-    setOpen(new Set(items.map((_, i) => i)));
-  }
-  function collapseAll() {
-    setOpen(new Set());
   }
 
   return (
     <div className="space-y-2">
-      <div className="flex items-center justify-between">
+      <div className="flex flex-wrap items-center justify-between gap-2">
         <div className="text-xs text-muted">
           {items.length} шт.
         </div>
-        <div className="flex gap-2">
-          <button
-            onClick={expandAll}
-            className="text-xs px-2 py-1 rounded border border-line bg-panel hover:bg-panel2"
-          >
-            Раскрыть все
-          </button>
-          <button
-            onClick={collapseAll}
-            className="text-xs px-2 py-1 rounded border border-line bg-panel hover:bg-panel2"
-          >
-            Свернуть все
-          </button>
-          <Btn onClick={add}>+ Добавить</Btn>
-        </div>
+        {addLabel && !chapterLimit && <Btn onClick={add}>{addLabel}</Btn>}
       </div>
+      {name === 'chapters' && (
+        <p className="text-sm text-muted">Первые три главы обязательны. Четвёртую можно добавить для финального раунда.</p>
+      )}
 
       {items.length === 0 && (
         <div className="text-xs text-muted border border-dashed border-line rounded-lg p-4 text-center">
-          Пока пусто — нажми «+ Добавить»
+          Список пока пуст.
         </div>
       )}
 
@@ -356,49 +294,50 @@ function CollectionEditor({
           const isOpen = open.has(i);
           return (
             <div key={i} className="border border-line rounded-lg overflow-hidden">
-              <div className="flex items-center gap-1 px-2 py-1.5 bg-panel2/40">
+              <div className="flex min-h-11 items-center gap-1 pr-2 bg-panel2/40">
                 <button
+                  type="button"
+                  aria-expanded={isOpen}
                   onClick={() => toggle(i)}
-                  className="flex-1 min-w-0 text-left flex items-center gap-2"
+                  className="flex min-h-11 flex-1 items-center gap-2 self-stretch px-3 py-2 text-left min-w-0 hover:bg-panel2/50"
                 >
-                  <span className="text-muted text-xs w-3 shrink-0">
-                    {isOpen ? '▾' : '▸'}
-                  </span>
-                  <b className="text-sm truncate">{labelFn(item, i)}</b>
+                  <i className={`fa-solid fa-chevron-down w-3 shrink-0 text-center text-xs text-muted transition-transform ${isOpen ? '' : '-rotate-90'}`} aria-hidden="true" />
+                  <b className="min-w-0 break-words text-sm">{labelFn(item, i)}</b>
                 </button>
-                <button
-                  onClick={() => move(i, -1)}
-                  disabled={i === 0}
-                  className="text-xs px-2 py-1 rounded border border-line bg-panel hover:bg-panel2 disabled:opacity-30"
-                  title="Вверх"
-                >
-                  ↑
-                </button>
-                <button
-                  onClick={() => move(i, 1)}
-                  disabled={i === items.length - 1}
-                  className="text-xs px-2 py-1 rounded border border-line bg-panel hover:bg-panel2 disabled:opacity-30"
-                  title="Вниз"
-                >
-                  ↓
-                </button>
-                <button
-                  onClick={() => remove(i)}
-                  className="text-xs text-red-400 hover:text-red-300 px-2"
-                  title="Удалить"
-                >
-                  ×
-                </button>
+                {addLabel && <>
+                  <button
+                    onClick={() => move(i, -1)}
+                    disabled={i === 0}
+                    className="text-xs px-2 py-1 rounded border border-line bg-panel hover:bg-panel2 disabled:opacity-30"
+                    title="Вверх"
+                  >
+                    ↑
+                  </button>
+                  <button
+                    onClick={() => move(i, 1)}
+                    disabled={i === items.length - 1}
+                    className="text-xs px-2 py-1 rounded border border-line bg-panel hover:bg-panel2 disabled:opacity-30"
+                    title="Вниз"
+                  >
+                    ↓
+                  </button>
+                  <button
+                    onClick={() => remove(i)}
+                    disabled={minimumChapters}
+                    className="text-xs text-red-400 hover:text-red-300 px-2 disabled:opacity-30"
+                    aria-label={`Удалить: ${labelFn(item, i)}`}
+                    title={minimumChapters ? 'В деле должно остаться три главы' : 'Удалить'}
+                  >
+                    ×
+                  </button>
+                </>}
               </div>
               {isOpen && (
-                <div className="p-3">
-                  <FieldEditor
-                    name={`${name}[${i}]`}
-                    value={item}
-                    onChange={nv =>
-                      onChange(items.map((v, j) => (j === i ? nv : v)))
-                    }
-                  />
+                <div className="space-y-4 p-3">
+                  {collectionFields[name].map(field => (
+                    <ScenarioField key={field.key} field={field} value={item[field.key]}
+                      onChange={value => onChange(items.map((entry, j) => j === i ? { ...entry, [field.key]: value } : entry))} />
+                  ))}
                 </div>
               )}
             </div>
@@ -415,10 +354,12 @@ function CollectionEditor({
 
 function CodeTab({
   scenario,
-  setScenario
+  setScenario,
+  onCopyJson
 }: {
   scenario: any;
   setScenario: (v: any) => void;
+  onCopyJson: () => void;
 }) {
   const [draft, setDraft] = useState(() => JSON.stringify(scenario, null, 2));
   const [error, setError] = useState('');
@@ -440,6 +381,11 @@ function CodeTab({
   function apply() {
     try {
       const parsed = JSON.parse(draft);
+      const problem = validateScenario(parsed, scenario.id);
+      if (problem) {
+        setError(problem);
+        return;
+      }
       setScenario(parsed);
       setTouched(false);
       setError('');
@@ -460,13 +406,14 @@ function CodeTab({
         <Btn onClick={format}>Форматировать</Btn>
         <PrimaryBtn onClick={apply}>Применить</PrimaryBtn>
         <Btn onClick={resetDraft}>Сбросить к текущему</Btn>
+        <Btn onClick={onCopyJson}>Копировать JSON</Btn>
         {touched && (
           <span className="text-xs text-amber-400">есть неприменённые изменения</span>
         )}
       </div>
       {error && (
-        <div className="text-red-400 text-sm font-mono border border-red-500/30 bg-red-500/10 rounded p-2">
-          Ошибка парсинга: {error}
+        <div role="alert" className="text-red-400 text-sm border border-red-500/30 bg-red-500/10 rounded p-2">
+          JSON не применён. {error}
         </div>
       )}
       <textarea
@@ -634,36 +581,17 @@ function FilesTab({
 // EXPORT TAB
 // ============================================================
 
-function ExportTab({
-  onDownloadTs,
-  onReset
-}: {
-  onDownloadTs: () => void;
-  onReset: () => void;
-}) {
+function ExportTab({ onDownloadTs }: { onDownloadTs: () => void }) {
   return (
     <div className="space-y-4">
       <div className="border border-line rounded-xl p-4">
-        <h3 className="text-lg mb-2">Зашить в код</h3>
+        <h3 className="text-lg mb-2">Файл для разработчика</h3>
         <p className="text-sm text-muted mb-3">
-          Скачивает текущий сценарий (с учётом правок) как <code>.ts.txt</code>.
-          Вручную положи содержимое в <code>server/scenarios.ts</code>, заменив объект
-          с тем же <code>id</code>.
+          Скачивает сохранённую версию сценария для переноса в исходный код.
         </p>
-        <Btn onClick={onDownloadTs} className="!bg-amber-500/20 !text-amber-300">
-          📦 Скачать .ts
-        </Btn>
+        <Btn onClick={onDownloadTs}>Скачать сценарий</Btn>
       </div>
 
-      <div className="border border-line rounded-xl p-4">
-        <h3 className="text-lg mb-2">Сбросить к базовой версии</h3>
-        <p className="text-sm text-muted mb-3">
-          Удаляет сохранённый патч из БД. Все правки будут потеряны безвозвратно.
-        </p>
-        <Btn onClick={onReset} className="!bg-red-500/20 !text-red-400">
-          Сбросить
-        </Btn>
-      </div>
     </div>
   );
 }

@@ -27,9 +27,34 @@ export async function getAllScenariosMerged(): Promise<Scenario[]> {
 function deepMerge<T>(base: T, patch: any): T {
   if (patch === null || patch === undefined) return base;
 
-  // Массивы заменяем целиком. Редактор присылает полный сценарий,
-  // поэтому так поддерживаются добавление и удаление подозреваемых/улик.
+  // Редактор присылает полный сценарий, поэтому массивы заменяем целиком —
+  // так поддерживаются добавление и удаление подозреваемых/улик.
   if (Array.isArray(base) && Array.isArray(patch)) {
+    // Если оба массива — карточки с id и состав id совпадает, мержим по id:
+    // правки карточек персонажей не затирают поля, которых нет в патче.
+    const baseItems = base as any[];
+    const patchItems = patch as any[];
+    if (
+      baseItems.length > 0 &&
+      patchItems.length > 0 &&
+      typeof baseItems[0] === 'object' && baseItems[0] !== null &&
+      typeof patchItems[0] === 'object' && patchItems[0] !== null &&
+      baseItems[0].id !== undefined &&
+      patchItems[0].id !== undefined
+    ) {
+      const baseIds = new Set(baseItems.map(item => item?.id));
+      const patchIds = new Set(patchItems.map(item => item?.id));
+      const sameRoster =
+        baseIds.size === patchIds.size &&
+        [...baseIds].every(id => patchIds.has(id));
+      if (sameRoster) {
+        const patchMap = new Map(patchItems.map(item => [item.id, item]));
+        return baseItems.map(item => {
+          const p = patchMap.get(item.id);
+          return p ? deepMerge(item, p) : item;
+        }) as any;
+      }
+    }
     return patch as any;
   }
 
