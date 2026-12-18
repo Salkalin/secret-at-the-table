@@ -11,6 +11,7 @@ import { getScenarioPrice } from './payments/catalog.js';
 import { getAllScenariosMerged, getScenarioMerged } from './scenarios-merge.js';
 import { log } from './log.js';
 import { toTsObject } from './scenario-ts.js';
+import { validateScenario } from '../shared/scenario-validation.js';
 
 const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 const FREE_SCENARIOS = new Set(['dinner']);
@@ -144,47 +145,6 @@ async function hasScenarioAccess(
     where: { userId_scenarioId: { userId, scenarioId } }
   });
   return !!purchase;
-}
-
-function validateScenarioData(data: any): string | null {
-  if (!data || typeof data !== 'object') return 'scenario must be an object';
-  if (typeof data.title !== 'string' || !data.title.trim()) return 'title is required';
-  if (!Array.isArray(data.chapters) || data.chapters.length === 0) {
-    return 'at least one chapter is required';
-  }
-  if (!Array.isArray(data.suspects) || data.suspects.length < 2) {
-    return 'at least two suspects are required';
-  }
-  if (!Array.isArray(data.clues)) return 'clues must be an array';
-
-  const ids = new Set<string>();
-  for (const s of data.suspects) {
-    if (!s || typeof s.id !== 'string' || !s.id.trim()) return 'suspect id is required';
-    if (ids.has(s.id)) return `duplicate suspect id: ${s.id}`;
-    ids.add(s.id);
-    if (typeof s.name !== 'string' || !s.name.trim()) return 'suspect name is required';
-  }
-
-  const guilty = data.suspects.filter((s: any) => s.isGuilty).length;
-  if (guilty > 1) return 'only one suspect can be guilty';
-  if (data.killerId && !ids.has(data.killerId)) return 'killerId must reference a suspect';
-  if (guilty === 0 && !data.killerId) return 'killerId or isGuilty is required';
-
-  for (const c of data.clues) {
-    if (!c || typeof c.name !== 'string' || !c.name.trim()) return 'clue name is required';
-    if (!Number.isInteger(c.round) || c.round < 1 || c.round > 4) {
-      return 'clue round must be between 1 and 4';
-    }
-  }
-  if (data.eliminationOrder) {
-    if (!Array.isArray(data.eliminationOrder)) return 'eliminationOrder must be an array';
-    for (const id of data.eliminationOrder) {
-      if (typeof id !== 'string' || !ids.has(id)) {
-        return 'eliminationOrder references an unknown suspect';
-      }
-    }
-  }
-  return null;
 }
 
 export async function routes(app: FastifyInstance) {
@@ -579,11 +539,8 @@ app.post('/api/admin/scenarios/:id', async (req, reply) => {
   const base = SCENARIOS.find(s => s.id === id);
   if (!base) return reply.code(404).send({ error: 'not_found' });
   const data = (req.body as any)?.data;
-  if (!data || typeof data !== 'object') return reply.code(400).send({ error: 'bad_data' });
-  const problem = validateScenarioData(data);
-  if (problem) {
-    return reply.code(400).send({ error: 'bad_scenario', details: problem });
-  }
+  const error = validateScenario(data, base.id, base);
+  if (error) return reply.code(400).send({ error });
 
   await prisma.scenarioEdit.upsert({
     where: { id },
